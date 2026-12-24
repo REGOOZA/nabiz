@@ -8,6 +8,12 @@ Bir programı kapatmadan önce neyin açık kaldığını söyler, bilgisayarı 
 
 ![Performans sayfası](resimler/performans.png)
 
+## İndir ve kur
+
+**[Nabiz-Kur.exe dosyasını indir](https://github.com/REGOOZA/nabiz/releases/latest/download/Nabiz-Kur.exe)** (2,7 MB), aç ve **Kur**'a bas. Başka hiçbir şey yüklemen gerekmez, yönetici izni de istemez.
+
+Program imzasız olduğu için Windows ilk açılışta "Windows kişisel bilgisayarınızı korudu" diyebilir. Kaldırmak için Ayarlar > Uygulamalar > Nabız.
+
 ## Neden yaptım?
 
 Windows'un Görev Yöneticisi bir programı sorgusuz kapatır, kaydetmediğin iş de gider. Nabız önce bakar: kaydedilmemiş belge, açık dosya, çalışan alt program varsa söyler ve sorar.
@@ -65,7 +71,7 @@ Nabız internete hiçbir şey göndermez. Ayarlar, kullanım geçmişi ve pano k
 
 ## Derleme
 
-Hazır `.exe` şimdilik yok, kaynaktan derlemen gerekiyor.
+Kendin derlemek istersen:
 
 1. [Rust](https://rustup.rs) (MSVC) ve Visual Studio Build Tools'u (C++ ve Windows SDK) kur.
 2. Projeyi indirip derle:
@@ -102,6 +108,6 @@ Arayüz kütüphanesi ya da web tarayıcısı yok: pencere doğrudan Direct2D il
 - Uses about 3-4 MB of RAM in the tray and 25-37 MB with the window open.
 - The interface is Turkish on Turkish Windows and English everywhere else.
 
-There is no prebuilt binary yet. Install Rust (MSVC) with the Visual Studio Build Tools, then run `cargo build --release`.
+**[Download the installer](https://github.com/REGOOZA/nabiz/releases/latest/download/Nabiz-Kur.exe)** (2.7 MB), open it and click **Install**. Nothing else is needed and it does not ask for admin rights. To build it yourself, install Rust (MSVC) with the Visual Studio Build Tools, then run `cargo build --release`.
 
 The program is unsigned. Windows Defender blocked some builds during development as `Trojan:Win32/Bearfoos.A!ml`, a machine-learning guess, and allowed the same file after a definition update. All of the source is here to inspect.
