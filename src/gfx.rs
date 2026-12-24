@@ -44,6 +44,18 @@ pub struct Gfx {
     an: HashMap<u64, (f32, u32)>, tgt: HashMap<u32, (f32, f32)>, dt: f32, last: Instant, off: (f32, f32), pub moving: bool, pub motion: bool,
 }
 /// Canlandırma kimliği.
+/// Grafikteki tek saniyelik dikenleri yumuşatır. En yeni değer olduğu gibi kalır.
+fn soft(v: &[f32]) -> Vec<f32> {
+    let mut a = v.to_vec();
+    for _ in 0..2 { let b = a.clone(); for i in 0..b.len().saturating_sub(1) { a[i] = (b[i.saturating_sub(1)] + 2.0 * b[i] + b[i + 1]) / 4.0; } }
+    a
+}
+/// Eğrinin her noktadaki eğimi; eğri iki değerin arasından dışarı taşmaz.
+fn slopes(y: &[f32]) -> Vec<f32> {
+    let n = y.len(); let mut m = vec![0.0; n];
+    for i in 1..n.saturating_sub(1) { let (a, b) = (y[i] - y[i - 1], y[i + 1] - y[i]); if a * b > 0.0 { m[i] = 2.0 * a * b / (a + b); } }
+    m
+}
 pub fn aid(x: impl Hash) -> u64 { let mut h = std::collections::hash_map::DefaultHasher::new(); x.hash(&mut h); h.finish() }
 pub fn mix(a: u32, b: u32, t: f32) -> u32 { let f = |s: u32| { let (x, y) = ((a >> s & 255) as f32, (b >> s & 255) as f32); ((x + (y - x) * t.clamp(0.0, 1.0)).round() as u32) << s }; f(16) | f(8) | f(0) }
 fn col(c: u32, a: f32) -> D2D1_COLOR_F { D2D1_COLOR_F { r: (c >> 16 & 255) as f32 / 255.0, g: (c >> 8 & 255) as f32 / 255.0, b: (c & 255) as f32 / 255.0, a } }
@@ -217,25 +229,30 @@ impl Gfx {
             self.unzoom();
         }
     }
-    /// 0..max aralığındaki geçmişi çizer; en yeni değer sağda.
+    /// 0..max aralığındaki geçmişi yumuşak eğriyle çizer; en yeni değer sağda. Az noktalı çizim (logo) düz kalır.
     pub fn graph(&self, x: R, v: &[f32], cap: usize, max: f32, c: u32, thick: f32) {
         if v.len() < 2 || x.w < 4.0 { return; }
+        let flat = cap <= 8;
+        let sm; let v = if flat { v } else { sm = soft(v); &sm[..] };
         let step = x.w / (cap - 1) as f32;
         let x0 = x.x + x.w - step * (v.len() - 1) as f32;
         let pt = |i: usize| Vector2 { X: x0 + step * i as f32, Y: x.y + x.h - (v[i] / max).clamp(0.0, 1.0) * (x.h - thick) - thick / 2.0 };
         let pts: Vec<Vector2> = (0..v.len()).map(pt).collect();
+        let m = slopes(&pts.iter().map(|p| p.Y).collect::<Vec<_>>());
+        let k = step / 3.0;
+        let bz: Vec<D2D1_BEZIER_SEGMENT> = if flat { vec![] } else { (1..pts.len()).map(|i| D2D1_BEZIER_SEGMENT { point1: Vector2 { X: pts[i - 1].X + k, Y: pts[i - 1].Y + m[i - 1] / 3.0 }, point2: Vector2 { X: pts[i].X - k, Y: pts[i].Y - m[i] / 3.0 }, point3: pts[i] }).collect() };
         unsafe {
             for fill in [true, false] {
                 let Ok(g) = self.fac.CreatePathGeometry() else { return };
                 let Ok(s) = g.Open() else { return };
                 if fill {
                     s.BeginFigure(Vector2 { X: pts[0].X, Y: x.y + x.h }, D2D1_FIGURE_BEGIN_FILLED);
-                    s.AddLines(&pts);
+                    if flat { s.AddLines(&pts); } else { s.AddLine(pts[0]); s.AddBeziers(&bz); }
                     s.AddLine(Vector2 { X: x.x + x.w, Y: x.y + x.h });
                     s.EndFigure(D2D1_FIGURE_END_CLOSED);
                 } else {
                     s.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_HOLLOW);
-                    s.AddLines(&pts[1..]);
+                    if flat { s.AddLines(&pts[1..]); } else { s.AddBeziers(&bz); }
                     s.EndFigure(D2D1_FIGURE_END_OPEN);
                 }
                 let _ = s.Close();
@@ -438,5 +455,19 @@ impl Ui<'_> {
         if f { self.g.rect(r(q.x - shift + cw, q.y + 8.0, 1.4, q.h - 16.0), self.t.text, 1.0); }
         self.g.unclip();
         ch
+    }
+}
+
+#[cfg(test)]
+mod egri {
+    use super::*;
+    #[test] fn yumusak_grafik() {
+        assert!(soft(&[]).is_empty()); assert_eq!(soft(&[7.0]), [7.0]); assert_eq!(soft(&[40.0; 9]), [40.0; 9]);
+        let v = [0.0, 0.0, 100.0, 0.0, 0.0, 60.0]; let s = soft(&v);
+        assert_eq!(s[5], 60.0); assert!(s[2] < 50.0 && s[2] > s[0]); assert!(s.iter().all(|x| (0.0..=100.0).contains(x)));
+        // Taşma yok: her parçanın denetim noktaları iki ucun arasında.
+        let y = [0.0, 1.0, 50.0, 51.0, 100.0, 20.0, 20.0, 90.0]; let m = slopes(&y);
+        for i in 1..y.len() { let (lo, hi) = (y[i - 1].min(y[i]) - 1e-3, y[i - 1].max(y[i]) + 1e-3); for c in [y[i - 1] + m[i - 1] / 3.0, y[i] - m[i] / 3.0] { assert!(c >= lo && c <= hi, "{i}: {c}"); } }
+        assert!(slopes(&[]).is_empty()); assert_eq!(slopes(&[3.0]), [0.0]);
     }
 }
