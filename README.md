@@ -54,8 +54,8 @@ Windows'un Görev Yöneticisi bir programı sorgusuz kapatır, kaydetmediğin i�
 | Durum | Nabız | Windows Görev Yöneticisi |
 |---|---|---|
 | Saatin yanında beklerken | 3-4 MB | - |
-| Pencere açık | 25-37 MB | ölçülmedi |
-| Görev çubuğunda küçültülmüş | ölçülmedi | yaklaşık 104 MB |
+| Pencere açık | 25-37 MB | 90-120 MB |
+| Görev çubuğunda küçültülmüş | 25-30 MB | yaklaşık 104 MB |
 
 Pencere kapanınca Nabız kendini küçük haliyle yeniden başlatır. Çizim kütüphaneleri pencere açılana kadar yüklenmez.
 
