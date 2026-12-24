@@ -1,0 +1,12 @@
+target/
+dagitim/
+*.exe
+# Kişisel: ayarlar, kullanım geçmişi, pano, koruma kaydı
+nabiz.ini
+gecmis/
+pano/
+koruma.txt
+*.csv
+# Yalnız bu bilgisayara ait notlar
+b.sh
+BENIOKU.md
