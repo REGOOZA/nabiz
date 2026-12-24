@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Deneme kurulumu: gerçek kısayol, kayıt ve çalışan Nabız'a dokunmaz.
 fn trial() -> bool { std::env::var_os("NABIZ_KUR_DENE").is_some() }
 pub fn tag() -> &'static str { if trial() { "NabizDeneme" } else { "Nabiz" } }
-fn link_name() -> &'static str { if trial() { "Nabız Deneme.lnk" } else { "Nabız.lnk" } }
+fn shown() -> String { if trial() { format!("{} Deneme", crate::lang::app()) } else { crate::lang::app().into() } }
 fn unkey() -> String { format!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}", tag()) }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,7 +67,8 @@ fn shortcut(at: &Path, exe: &Path) -> windows::core::Result<()> {
         l.cast::<IPersistFile>()?.Save(pw(&wide(&at.to_string_lossy())), true)
     }
 }
-fn links() -> [PathBuf; 2] { [known(&FOLDERID_Programs).join(link_name()), known(&FOLDERID_Desktop).join(link_name())] }
+fn links() -> [PathBuf; 2] { links_of(&shown()) }
+fn links_of(n: &str) -> [PathBuf; 2] { let n = format!("{n}.lnk"); [known(&FOLDERID_Programs).join(&n), known(&FOLDERID_Desktop).join(&n)] }
 fn put(name: PCWSTR, v: &str) -> windows::core::Result<()> { let d = wide(v); unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, pw(&wide(&unkey())), name, REG_SZ.0, Some(d.as_ptr() as _), d.len() as u32 * 2).ok() } }
 fn child(exe: &Path, args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
@@ -77,8 +78,8 @@ fn child(exe: &Path, args: &[&str]) -> bool {
 fn install(o: &Opt, say: &dyn Fn(&'static str)) -> Result<Vec<String>, String> {
     let mut note = vec![];
     let exe = o.dir.join("nabiz.exe");
-    say(tl("Açık Nabız kapatılıyor…", "Closing the running Nabız…"));
-    if !close_running(&o.dir) { return Err(tl("Açık olan Nabız kapanmadı. Saatin yanındaki simgesine sağ tıklayıp \"Tamamen çık\" de, sonra tekrar dene.", "The running Nabız did not close. Right-click its icon next to the clock, choose \"Quit\", then try again.").into()); }
+    say(tl("Açık Nabız kapatılıyor…", "Closing the running Pulse…"));
+    if !close_running(&o.dir) { return Err(tl("Açık olan Nabız kapanmadı. Saatin yanındaki simgesine sağ tıklayıp \"Tamamen çık\" de, sonra tekrar dene.", "The running Pulse did not close. Right-click its icon next to the clock, choose \"Quit\", then try again.").into()); }
     say(tl("Dosyalar kopyalanıyor…", "Copying files…"));
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let io = |e: std::io::Error| lf!("{} klasörüne yazılamadı: {e}", "Could not write to {}: {e}", o.dir.display());
@@ -97,7 +98,7 @@ fn install(o: &Opt, say: &dyn Fn(&'static str)) -> Result<Vec<String>, String> {
     if o.desk { if let Err(e) = shortcut(&desk, &exe) { note.push(lf!("Masaüstüne eklenemedi: {}", "Not added to the desktop: {}", nt::err_text(&e))); } }
     let kb = std::fs::metadata(&exe).map(|m| m.len() / 1024).unwrap_or(0) as u32;
     let q = exe.display().to_string();
-    let r = put(w!("DisplayName"), if trial() { "Nabız Deneme" } else { "Nabız" }).and_then(|_| put(w!("DisplayIcon"), &q)).and_then(|_| put(w!("DisplayVersion"), env!("CARGO_PKG_VERSION"))).and_then(|_| put(w!("InstallLocation"), &o.dir.to_string_lossy())).and_then(|_| put(w!("UninstallString"), &format!("\"{q}\" --kaldir")));
+    let r = put(w!("DisplayName"), &shown()).and_then(|_| put(w!("DisplayIcon"), &q)).and_then(|_| put(w!("DisplayVersion"), env!("CARGO_PKG_VERSION"))).and_then(|_| put(w!("InstallLocation"), &o.dir.to_string_lossy())).and_then(|_| put(w!("UninstallString"), &format!("\"{q}\" --kaldir")));
     if let Err(e) = r { note.push(lf!("Windows'un uygulama listesine eklenemedi: {}", "Not added to the Windows app list: {}", nt::err_text(&e))); }
     unsafe { for (n, v) in [(w!("EstimatedSize"), kb), (w!("NoModify"), 1), (w!("NoRepair"), 1)] { let _ = RegSetKeyValueW(HKEY_CURRENT_USER, pw(&wide(&unkey())), n, REG_DWORD.0, Some(&v as *const u32 as _), 4); } }
     if !child(&exe, &["--ayarla", if o.auto { "1" } else { "0" }, if o.menu { "1" } else { "0" }]) { note.push(tl("Windows ile başlatma ayarlanamadı. Nabız'ın Ayarlar sayfasından açabilirsin.", "Could not set start with Windows. You can turn it on in Settings.").into()); }
@@ -107,20 +108,21 @@ fn install(o: &Opt, say: &dyn Fn(&'static str)) -> Result<Vec<String>, String> {
 fn wipe(dir: &Path, data: bool) -> std::io::Result<()> {
     let gone = |r: std::io::Result<()>| match r { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) };
     gone(std::fs::remove_file(dir.join("nabiz.exe")))?;
-    if data { for f in ["nabiz.ini", "koruma.txt"] { gone(std::fs::remove_file(dir.join(f)))?; } for f in ["gecmis", "pano"] { gone(std::fs::remove_dir_all(dir.join(f)))?; } }
+    if data { for f in ["nabiz.ini", "koruma.txt", "internet.txt"] { gone(std::fs::remove_file(dir.join(f)))?; } for f in ["gecmis", "pano"] { gone(std::fs::remove_dir_all(dir.join(f)))?; } }
     let _ = std::fs::remove_dir(dir);
     Ok(())
 }
 fn remove(o: &Opt, say: &dyn Fn(&'static str)) -> Result<Vec<String>, String> {
     let exe = o.dir.join("nabiz.exe");
     // Yanlış klasör verilirse hiçbir şeye dokunma.
-    if !exe.is_file() { return Err(tl("Bu klasörde Nabız bulunamadı.", "Nabız was not found in this folder.").into()); }
+    if !exe.is_file() { return Err(tl("Bu klasörde Nabız bulunamadı.", "Pulse was not found in this folder.").into()); }
     let mut note = vec![];
-    say(tl("Nabız kapatılıyor…", "Closing Nabız…"));
-    if !close_running(&o.dir) { return Err(tl("Açık olan Nabız kapanmadı. Saatin yanındaki simgesinden \"Tamamen çık\" de, sonra tekrar dene.", "The running Nabız did not close. Quit it from its icon next to the clock, then try again.").into()); }
+    say(tl("Nabız kapatılıyor…", "Closing Pulse…"));
+    if !close_running(&o.dir) { return Err(tl("Açık olan Nabız kapanmadı. Saatin yanındaki simgesinden \"Tamamen çık\" de, sonra tekrar dene.", "The running Pulse did not close. Quit it from its icon next to the clock, then try again.").into()); }
     say(tl("Kaldırılıyor…", "Removing…"));
     child(&exe, &["--ayarla", "0", "0"]);
-    for l in links() { let _ = std::fs::remove_file(l); }
+    // Kurulumdan sonra Windows'un dili değişmiş olabilir, iki ad da silinir.
+    for n in ["Nabız", "Pulse"] { for l in links_of(&if trial() { format!("{n} Deneme") } else { n.into() }) { let _ = std::fs::remove_file(l); } }
     let mut last = Ok(());
     for _ in 0..20 { last = wipe(&o.dir, o.wipe); if last.is_ok() { break; } std::thread::sleep(Duration::from_millis(150)); }
     last.map_err(|e| lf!("Dosyalar silinemedi: {e}", "Could not delete the files: {e}"))?;
@@ -163,7 +165,7 @@ fn draw(ui: &mut Ui, a: R, kind: Kind2, o: &mut Opt, st: Step) -> (bool, bool, b
     let mut c = a.inset(26.0);
     let hd = c.top(50.0);
     ui.g.graph(r(hd.x, hd.y + 6.0, 34.0, 30.0), &[30.0, 30.0, 95.0, 5.0, 55.0, 30.0, 30.0], 7, 100.0, t.accent, 2.6);
-    ui.text(r(hd.x + 48.0, hd.y, hd.w - 48.0, 26.0), if ins { tl("Nabız kurulumu", "Nabız setup") } else { tl("Nabız kaldırılıyor", "Remove Nabız") }, St::Title, t.text);
+    ui.text(r(hd.x + 48.0, hd.y, hd.w - 48.0, 26.0), if ins { tl("Nabız kurulumu", "Pulse setup") } else { tl("Nabız kaldırılıyor", "Remove Pulse") }, St::Title, t.text);
     ui.text(r(hd.x + 48.0, hd.y + 25.0, hd.w - 48.0, 20.0), tl("Hafif ve hızlı görev yöneticisi", "Light and fast task manager"), St::Small, t.dim);
     let mut f = c.bottom(36.0); c.bottom(12.0); c.top(8.0);
     match st {
@@ -189,7 +191,7 @@ fn draw(ui: &mut Ui, a: R, kind: Kind2, o: &mut Opt, st: Step) -> (bool, bool, b
                 ui.text(q, &lf!("Klasör: {}", "Folder: {}", o.dir.display()), St::Small, t.dim);
                 if ui.rbutton(&mut f, "", tl("Kur", "Install"), Kind::Primary) || ui.i.key(0x0D) { go = true; }
             } else {
-                ui.g.para(c.top(44.0), tl("Nabız bilgisayarından kaldırılacak. Kısayolları ve Windows ile başlaması da silinir.", "Nabız will be removed from this PC, along with its shortcuts and startup entry."), St::Body, t.text);
+                ui.g.para(c.top(44.0), tl("Nabız bilgisayarından kaldırılacak. Kısayolları ve Windows ile başlaması da silinir.", "Pulse will be removed from this PC, along with its shortcuts and startup entry."), St::Body, t.text);
                 let mut row = |ui: &mut Ui, on: &mut bool, n: &str, d: &str| { let x = c.top(46.0); if ui.hover(x) { ui.hand = true; } ui.check(r(x.x, x.y - 1.0, 34.0, x.h), *on, ""); ui.text(r(x.x + 34.0, x.y + 3.0, x.w - 34.0, 21.0), n, St::Body, t.text); ui.text(r(x.x + 34.0, x.y + 22.0, x.w - 34.0, 18.0), d, St::Small, t.dim); if ui.click(x) { *on = !*on; } };
                 row(ui, &mut o.wipe, tl("Geçmiş kayıtlarımı ve ayarlarımı da sil", "Also delete my history and settings"), tl("Geri getirilemez", "This cannot be undone"));
                 if ui.rbutton(&mut f, "", tl("Kaldır", "Remove"), Kind::Danger) { go = true; }
@@ -198,10 +200,10 @@ fn draw(ui: &mut Ui, a: R, kind: Kind2, o: &mut Opt, st: Step) -> (bool, bool, b
         }
         Step::Work(s) => { ui.g.text(c, s, St::Body, t.dim, Al::C); }
         Step::Done(n) => {
-            ui.text(c.top(30.0), if ins { tl("Kurulum tamam.", "Setup is complete.") } else { tl("Nabız kaldırıldı.", "Nabız was removed.") }, St::Bold, t.accent);
-            if ins { ui.g.para(c.top(44.0), tl("Pencereyi kapatsan da Nabız saatin yanında çalışır. Tamamen kapatmak için simgesine sağ tıkla.", "Nabız keeps running next to the clock when you close its window. Right-click its icon to quit."), St::Body, t.text); }
+            ui.text(c.top(30.0), if ins { tl("Kurulum tamam.", "Setup is complete.") } else { tl("Nabız kaldırıldı.", "Pulse was removed.") }, St::Bold, t.accent);
+            if ins { ui.g.para(c.top(44.0), tl("Pencereyi kapatsan da Nabız saatin yanında çalışır. Tamamen kapatmak için simgesine sağ tıkla.", "Pulse keeps running next to the clock when you close its window. Right-click its icon to quit."), St::Body, t.text); }
             for s in n { ui.g.para(c.top(44.0), &s, St::Body, t.amber); }
-            if ins { if ui.rbutton(&mut f, "", tl("Nabız'ı aç", "Open Nabız"), Kind::Primary) || ui.i.key(0x0D) { open = true; close = true; } }
+            if ins { if ui.rbutton(&mut f, "", tl("Nabız'ı aç", "Open Pulse"), Kind::Primary) || ui.i.key(0x0D) { open = true; close = true; } }
             if ui.rbutton(&mut f, "", tl("Kapat", "Close"), Kind::Plain) || ui.i.key(0x1B) { close = true; }
         }
         Step::Fail(e) => {
@@ -290,7 +292,7 @@ pub fn run(kind: Kind2, a: &[String]) -> windows::core::Result<()> {
         let _ = AdjustWindowRectExForDpi(&mut q, st, false, Default::default(), GetDpiForSystem());
         let mut wa = RECT::default(); let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as _), Default::default());
         let (ww, hh) = (q.right - q.left, q.bottom - q.top);
-        let h = CreateWindowExW(Default::default(), cls, pw(&wide(if kind == Kind2::Install { tl("Nabız kurulumu", "Nabız setup") } else { tl("Nabız'ı kaldır", "Remove Nabız") })), st, (wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - hh) / 2, ww, hh, None, None, Some(hi), None)?;
+        let h = CreateWindowExW(Default::default(), cls, pw(&wide(if kind == Kind2::Install { tl("Nabız kurulumu", "Pulse setup") } else { tl("Nabız'ı kaldır", "Remove Pulse") })), st, (wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - hh) / 2, ww, hh, None, None, Some(hi), None)?;
         let d = windows::core::BOOL::from(true); let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &d as *const _ as _, 4);
         let c = DARK.panel; let c = COLORREF((c & 255) << 16 | (c & 0xFF00) | c >> 16); let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &c as *const _ as _, 4);
         S.with(|x| *x.borrow_mut() = Some(Set { g: Gfx::new().unwrap(), i: Input { m: (-1.0, -1.0), ..Default::default() }, focus: 0, drag: None, cur: IDC_ARROW, kind, o: Opt { auto: true, desk: true, menu: false, guard: true, find: true, clip: false, wipe: false, dir }, st: Arc::new(Mutex::new(Step::Ask)), close: false, choose: false }));

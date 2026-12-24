@@ -8,12 +8,17 @@ use crate::sampler::*;
 use crate::services;
 use crate::util::*;
 
-const PAGES: [(&str, &str); 10] = [("\u{E9F5}", "Süreçler"), ("\u{E950}", "Bellek"), ("\u{E9D9}", "Performans"), ("\u{E7E8}", "Başlangıç"), ("\u{E90F}", "Hizmetler"), ("\u{E774}", "Ağ"), ("\u{E72E}", "Kim kullanıyor?"), ("\u{E713}", "Ayarlar"), ("\u{E81C}", "Geçmiş"), ("\u{EDA2}", "Disk")];
+const PAGES: [(&str, &str); 10] = [("\u{E9F5}", "Süreçler"), ("\u{E950}", "Bellek"), ("\u{E9D9}", "Performans"), ("\u{E7E8}", "Başlangıç"), ("\u{E90F}", "Hizmetler"), ("\u{E774}", "Ağ"), ("", ""), ("\u{E713}", "Ayarlar"), ("\u{E81C}", "Geçmiş"), ("\u{EDA2}", "Disk")];
 /// Kenar çubuğundaki sıra.
-const ORDER: [u8; 10] = [0, 1, 2, 8, 9, 3, 4, 5, 6, 7];
+const ORDER: [u8; 9] = [0, 1, 2, 8, 9, 3, 4, 5, 7];
 const ROW: f32 = 32.0;
 
 fn load_color(t: &Theme, v: f32) -> u32 { if v >= 85.0 { t.red } else if v >= 60.0 { t.amber } else { t.accent } }
+
+/// En yüksek değer öne geçer; öndekini ancak 5 puan geçerse yerini alır.
+fn leader(now: usize, v: &[f32; 3]) -> usize { let m = (0..3).fold(0, |a, b| if v[b] > v[a] { b } else { a }); if v[m] > v[now.min(2)] + 5.0 { m } else { now.min(2) } }
+#[cfg(test)]
+mod pasta { #[test] fn en_cok_kullanilan_one_gecer() { use super::leader; assert_eq!(leader(0, &[88.0, 35.0, 30.0]), 0); assert_eq!(leader(0, &[60.0, 63.0, 5.0]), 0); assert_eq!(leader(0, &[60.0, 70.0, 5.0]), 1); assert_eq!(leader(1, &[60.0, 20.0, 99.0]), 2); } }
 
 impl App {
     pub fn frame(&mut self, ui: &mut Ui, area: R) {
@@ -34,7 +39,7 @@ impl App {
         let tw = ui.g.width(word(PAGES[self.page as usize].1), St::Title) + 24.0;
         let h = head.left(tw); let tc = ui.t.text;
         ui.text(h, word(PAGES[self.page as usize].1), St::Title, tc);
-        match self.page { 0 => self.procs(ui, head, c), 1 => self.memory(ui, head, c), 2 => self.perf(ui, c), 3 => self.startup_page(ui, head, c), 4 => self.services(ui, head, c), 5 => self.net(ui, head, c), 6 => self.locks(ui, c), 8 => self.history(ui, head, c), 9 => self.disk_page(ui, head, c), _ => self.settings(ui, c) }
+        match self.page { 0 => self.procs(ui, head, c), 1 => self.memory(ui, head, c), 2 => self.perf(ui, c), 3 => self.startup_page(ui, head, c), 4 => self.services(ui, head, c), 5 => self.net(ui, head, c), 8 => self.history(ui, head, c), 9 => self.disk_page(ui, head, c), _ => self.settings(ui, c) }
         ui.g.shift(0.0, 0.0);
         if go < 1.0 { ui.g.rect(a, ui.t.bg, 1.0 - go); }
         self.toasts_ui(ui, area);
@@ -113,7 +118,7 @@ impl App {
         let l = c.top(50.0);
         let d = r(l.x + 11.0, l.y + 14.0, 20.0, 18.0);
         ui.g.graph(d, &[30.0, 30.0, 95.0, 5.0, 55.0, 30.0, 30.0], 7, 100.0, t.accent, 2.0);
-        if !narrow { ui.text(r(l.x + 42.0, l.y, l.w - 42.0, 46.0), "Nabız", St::Title, t.text); }
+        if !narrow { ui.text(r(l.x + 42.0, l.y, l.w - 42.0, 46.0), crate::lang::app(), St::Title, t.text); }
         let at = ORDER.iter().position(|n| *n == self.page).unwrap_or(0) as f32;
         let py = ui.g.ease(aid("secili"), c.y + at * 36.0, 65.0, None, 0.4);
         let pill = r(c.x, py, c.w, 34.0);
@@ -147,30 +152,41 @@ impl App {
         let pies = [("RAM", mp, t.blue, 1u8, "mem", format!("RAM: {} / {}", bytes(y.mem_used()), bytes(y.mem_total))),
             ("CPU", y.cpu, t.accent, 2, "cpu", lf!("CPU: {}", "CPU: {}", pct(y.cpu))),
             ("GPU", y.gpu, t.violet, 2, "gpu", lf!("GPU: {}, {} bellek", "GPU: {}, {} memory", pct(y.gpu), bytes(y.gpu_mem)))];
-        // Yer varsa RAM pastası büyük, ötekiler altında; yoksa üçü yan yana. Dar pencerede alt alta.
-        let big = !narrow && c.h >= 232.0;
-        let need = if narrow { 150.0 } else if big { 222.0 } else { 92.0 };
+        // En çok kullanılan yukarı çıkıp büyür, öteki ikisi altında durur. Az farkta yer değiştirip durmasınlar.
+        let vals = [mp, y.cpu, y.gpu];
+        self.lead = leader(self.lead, &vals);
+        let roomy = c.h >= 222.0;
+        let names = !narrow || c.h >= 192.0;
+        let need = if narrow { if names { 192.0 } else { 150.0 } } else if roomy { 222.0 } else { 174.0 };
         if c.h < need { return; }
-        let mut b = c.bottom(need);
-        let mut top = if big { b.top(132.0) } else { b };
-        let w = b.w / if big { 2.0 } else { 3.0 };
+        let b = c.bottom(need);
+        let (md, sd, mh) = if roomy { (78.0, 44.0, 132.0) } else { (62.0, 36.0, 94.0) };
+        let mut small = 0;
         for (i, (n, v, col, page, perf, tip)) in pies.into_iter().enumerate() {
-            let main = big && i == 0;
-            let mut q = if narrow { b.top(50.0) } else if main { top.top(130.0) } else { b.left(w) };
-            let d = if narrow { 27.0 } else if main { 78.0 } else { 44.0 };
-            let hit = q;
+            let main = !narrow && i == self.lead;
+            let (hit, d, gap) = if narrow { (r(b.x, b.y + i as f32 * need / 3.0, b.w, need / 3.0), 27.0, 3.0) }
+                else if main { (r(b.x, b.y, b.w, mh), md, if roomy { 10.0 } else { 4.0 }) }
+                else { small += 1; (r(b.x + (small - 1) as f32 * b.w / 2.0, b.y + mh, b.w / 2.0, need - mh), sd, 5.0) };
             if ui.hover(hit) { ui.hand = true; }
             let p = ui.glow(aid(("pasta", i)), hit, 8.0, 0.55);
             // Küçük oynamalarda boşuna yeniden çizme.
             if (v - self.pies[i]).abs() > 1.0 { self.pies[i] = v; }
             let e = ui.g.ease(aid(("dilim", i)), self.pies[i], 160.0, Some(0.0), 0.3);
-            q.top(if narrow { 3.0 } else if main { 10.0 } else { 7.0 });
-            let z = q.top(d + if narrow { 2.0 } else { 9.0 });
             let col = if v >= 85.0 { t.red } else if v >= 70.0 { t.amber } else { col };
-            ui.g.pie(z.x + z.w / 2.0, z.y + d / 2.0, d / 2.0 * (1.0 + 0.05 * p), e / 100.0, p * if main { 6.0 } else { 3.5 }, t.raise, col);
+            // Yer değiştirirken kayarak büyür ya da küçülür.
+            let dd = ui.g.ease(aid(("cap", i)), d, 160.0, None, 0.3);
+            let cx = ui.g.ease(aid(("px", i)), hit.x + hit.w / 2.0, 160.0, None, 0.3);
+            let cy = ui.g.ease(aid(("py", i)), hit.y - b.y + gap + d / 2.0, 160.0, None, 0.3) + b.y;
+            ui.g.pie(cx, cy, dd / 2.0 * (1.0 + 0.05 * p), e / 100.0, p * if main { 6.0 } else { 3.5 }, t.raise, col);
             let tx = if v < 0.05 { pct0() } else { pct(v) };
-            if main { ui.g.text(q.top(18.0), &format!("{n} {tx}"), St::Bold, t.text, Al::C); ui.g.text(q.top(15.0), &format!("{} / {}", bytes(y.mem_used()), bytes(y.mem_total)), St::Small, t.dim, Al::C); }
-            else { ui.g.text(q.top(if narrow { 17.0 } else { 16.0 }), &tx, if narrow { St::Small } else { St::Bold }, t.text, Al::C); if !narrow { ui.g.text(q.top(15.0), n, St::Small, t.dim, Al::C); } }
+            let mut q = r(cx - hit.w / 2.0, cy + dd / 2.0 + if narrow { 2.0 } else { 9.0 }, hit.w, 60.0);
+            if main {
+                ui.g.text(q.top(18.0), &format!("{n} {tx}"), St::Bold, t.text, Al::C);
+                if roomy && i == 0 { ui.g.text(q.top(15.0), &format!("{} / {}", bytes(y.mem_used()), bytes(y.mem_total)), St::Small, t.dim, Al::C); }
+            } else {
+                ui.g.text(q.top(if narrow { 15.0 } else { 16.0 }), &tx, if narrow { St::Small } else { St::Bold }, t.text, Al::C);
+                if names { ui.g.text(q.top(15.0), n, St::Small, t.dim, Al::C); }
+            }
             if ui.hover(hit) { ui.tip = Some((r(hit.x, hit.y - 34.0, hit.w, 0.0), tip)); }
             if ui.click(hit) { if page == 2 { self.perf = perf.into(); } self.go(page); }
         }
@@ -680,13 +696,19 @@ impl App {
 
     fn net(&mut self, ui: &mut Ui, head: R, mut c: R) {
         let t = ui.t;
-        ui.textbox(1, r(head.x, head.y, head.w.min(360.0), head.h), &mut self.search, tl("Port, program veya adres ara (ör. 8080)", "Search port, program or address (e.g. 8080)"), I_SEARCH);
+        let hint = if self.conn_view == 0 { tl("Uygulama ara", "Search apps") } else { tl("Port, program veya adres ara (ör. 8080)", "Search port, program or address (e.g. 8080)") };
+        ui.textbox(1, r(head.x, head.y, head.w.min(360.0), head.h), &mut self.search, hint, I_SEARCH);
         let mut b = c.top(34.0); c.top(8.0);
-        if let Some(i) = ui.seg(&mut b, &[tl("Tümü", "All"), tl("Port dinleyenler", "Listening"), tl("İnternete bağlı", "Connected")], self.conn_view) { self.conn_view = i; self.scroll[5] = 0.0; }
+        if let Some(i) = ui.seg(&mut b, &[tl("Uygulamalar", "Apps"), tl("Portlar ve bağlantılar", "Ports and connections")], self.conn_view) { *ui.focus = 0; self.search.set(""); self.net_view(i); }
+        if self.conn_view == 0 {
+            if let Some(i) = ui.seg(&mut b, &[tl("Tümü", "All"), tl("Sınırı olanlar", "Limited")], self.nt.only as usize) { self.nt.only = i == 1; self.scroll[5] = 0.0; }
+            return self.net_apps(ui, c);
+        }
+        if let Some(i) = ui.seg(&mut b, &[tl("Tümü", "All"), tl("Dinleyenler", "Listening"), tl("İnternete bağlı", "Connected")], self.nt.ports) { self.nt.ports = i; self.scroll[5] = 0.0; }
         let (Some(all), Some(s)) = (self.conns.clone(), self.snap.clone()) else { ui.g.text(c, tl("Bağlantılar okunuyor…", "Reading connections…"), St::Body, t.dim, Al::C); return };
         let q = fold(&self.search.s);
         let find = |pid: u32| s.procs.iter().find(|p| p.pid == pid);
-        let mut v: Vec<_> = all.iter().filter(|x| match self.conn_view { 1 => x.state == tl("Dinliyor", "Listening"), 2 => x.state == tl("Bağlı", "Connected") && !x.remote.starts_with("127.") && !x.remote.starts_with("[::1]"), _ => true })
+        let mut v: Vec<_> = all.iter().filter(|x| match self.nt.ports { 1 => x.state == tl("Dinliyor", "Listening"), 2 => x.state == tl("Bağlı", "Connected") && !x.remote.starts_with("127.") && !x.remote.starts_with("[::1]"), _ => true })
             .map(|x| { let p = find(x.pid); (x, p.map(|p| p.desc.to_string()).unwrap_or("—".into()), p) })
             .filter(|(x, n, p)| q.is_empty() || x.lport.to_string() == q || fold(n).contains(&q) || x.remote.contains(&q) || x.pid.to_string() == q || p.is_some_and(|p| fold(&p.name).contains(&q))).collect();
         let cs = self.header(ui, &mut c, &[("Program", 0.4, Al::L), ("PID", 64.0, Al::R), (tl("Tür", "Type"), 60.0, Al::L), ("Port", 66.0, Al::R), (tl("Yerel adres", "Local address"), 0.28, Al::L), (tl("Karşı adres", "Remote address"), 0.32, Al::L), (tl("Durum", "Status"), 90.0, Al::L), ("", 44.0, Al::L)]);
@@ -703,47 +725,195 @@ impl App {
         });
     }
 
-    fn locks(&mut self, ui: &mut Ui, mut c: R) {
+    /// Uygulama başına internet: hız, bugün, 30 gün ve sınırlar.
+    fn net_apps(&mut self, ui: &mut Ui, mut c: R) {
+        use crate::netcap::{number, State};
         let t = ui.t;
-        ui.text(c.top(24.0), tl("\"Dosya başka bir programda açık\" ya da \"aygıt kullanımda\" hatası mı alıyorsun? Dosyayı, klasörü veya USB sürücüsünü buraya bırak.", "Getting a \"file is open in another program\" or \"device is in use\" error? Drop the file, folder or USB drive here."), St::Body, t.dim);
-        c.top(8.0);
-        let mut b = c.top(36.0); c.top(12.0);
-        if ui.rbutton(&mut b, "\u{E8B7}", tl("Klasör seç", "Choose folder"), Kind::Plain) { self.pick(true); }
-        if ui.rbutton(&mut b, "\u{E8A5}", tl("Dosya seç", "Choose file"), Kind::Plain) { self.pick(false); }
-        let go = ui.rbutton(&mut b, I_SEARCH, tl("Bul", "Find"), Kind::Primary);
-        ui.textbox(2, b, &mut self.lock_t, tl("Yolu yapıştır, örneğin E:\\ veya C:\\Ödev\\rapor.docx", "Paste a path, such as E:\\ or C:\\Work\\report.docx"), "");
-        if go || (*ui.focus == 2 && ui.i.key(0x0D)) { let p = self.lock_t.s.clone(); self.scan(&p); }
-        if self.lock_busy { ui.g.text(c, tl("Bakılıyor, büyük klasörlerde birkaç saniye sürebilir…", "Looking; large folders can take a few seconds…"), St::Body, t.dim, Al::C); return; }
-        let Some(l) = &self.lock else {
-            ui.g.rrect(c, 10.0, t.panel, 0.6);
-            ui.g.text(r(c.x, c.y + c.h / 2.0 - 40.0, c.w, 30.0), "\u{E8B7}", St::Icon, t.dim, Al::C); ui.g.text(r(c.x, c.y + c.h / 2.0 - 10.0, c.w, 24.0), tl("Dosya veya klasörü buraya sürükle", "Drag a file or folder here"), St::Body, t.dim, Al::C); return;
-        };
-        if let Some(e) = &l.error { ui.g.text(c, e, St::Body, t.red, Al::C); return; }
-        let s = self.snap.clone();
-        let find = |pid: u32| s.as_ref().and_then(|s| s.procs.iter().find(|p| p.pid == pid).cloned());
-        let us: Vec<(Proc, Vec<String>)> = l.users.iter().filter_map(|(p, f)| find(*p).map(|p| (p, f.clone()))).collect();
-        let (n, part, path) = (l.scanned, l.partial, l.path.clone());
-        let mut h = c.top(34.0); c.top(6.0);
-        if us.is_empty() {
-            ui.text(h, tl("Bunu açık tutan bir program bulunamadı.", "No program was found holding this open."), St::Bold, t.accent);
-            ui.g.para(c, &lf!("{n} öğeye bakıldı.{}{}", "Checked {n} items.{}{}", if part { tl(" Klasör çok büyük olduğu için tarama yarım kaldı; daha küçük bir alt klasör dene.", " The folder is very large, so the scan was cut short; try a smaller subfolder.") } else { "" }, if self.admin { "" } else { tl(" Yönetici olarak açarsan sistem programlarının kullandıkları da görünür.", " Run as administrator to also see what system programs are using.") }), St::Body, t.dim); return;
+        let Some(s) = self.snap.clone() else { ui.g.text(c, tl("Uygulamalar okunuyor…", "Reading apps…"), St::Body, t.dim, Al::C); return };
+        if c.h > 380.0 {
+            let (rx, tx) = s.sys.nets.iter().fold((0, 0), |a, n| (a.0 + n.rx, a.1 + n.tx));
+            let (day, month) = self.nc.totals();
+            let cut = self.set.nets.iter().filter(|l| matches!(self.nc.state(l), State::Cut | State::Off)).count();
+            let n = self.set.nets.len();
+            let cs = [
+                (tl("Şu an", "Right now"), format!("↓ {}   ↑ {}", rate(rx), rate(tx)), t.text),
+                (tl("Bugün", "Today"), bytes(day), t.text), (tl("Son 30 gün", "Last 30 days"), bytes(month), t.text),
+                (tl("Sınırı olan", "Limited apps"), if cut > 0 { lf!("{n}, {cut} kesik", "{n}, {cut} cut off") } else { n.to_string() }, if cut > 0 { t.red } else { t.text }),
+            ];
+            let mut row = c.top(58.0); c.top(10.0);
+            let w = (row.w - 30.0) / 4.4;
+            for (i, (a, v, col)) in cs.iter().enumerate() {
+                let q = row.left(if i == 0 { w * 1.4 } else { w }); row.left(10.0);
+                ui.g.rrect(q, 8.0, t.panel, 1.0);
+                let mut q = q.pad(14.0); q.top(8.0);
+                ui.text(q.top(18.0), a, St::Small, t.dim); ui.text(q.top(24.0), v, St::Bold, *col);
+            }
         }
-        let keys: Vec<Key> = us.iter().filter(|u| u.0.pid > 4 && !u.0.name.eq_ignore_ascii_case("explorer.exe")).map(|u| u.0.key()).collect();
-        if keys.len() > 1 && ui.rbutton(&mut h, I_CLOSE, tl("Hepsini kapat", "Close all"), Kind::Danger) { self.ask_end(keys, lf!("{} kullanan programlar", "Programs using {}", base(&path))); }
-        ui.text(h, &lf!("{} şu {} program tarafından kullanılıyor{}", "{} is in use by {} program(s){}", base(path.trim_end_matches('\\')), us.len(), if part { tl(" (tarama yarım kaldı)", " (scan cut short)") } else { "" }), St::Bold, t.text);
-        for (p, f) in us {
-            if c.h < 60.0 { break; }
-            let k = f.len().min(3);
-            let b = c.top(50.0 + k as f32 * 19.0); c.top(8.0);
-            ui.g.rrect(b, 9.0, t.panel, 1.0);
-            let mut q = b.inset(12.0);
-            let mut a = r(q.x, q.y, q.w, 30.0);
-            if p.pid > 4 { if ui.rbutton(&mut a, I_CLOSE, tl("Kapat…", "Close…"), Kind::Danger) { self.ask_end(vec![p.key()], p.desc.to_string()); } }
-            let i = q.left(40.0); if let Some(im) = self.icon_of(&p.path) { ui.g.icon(r(i.x, i.y, 28.0, 28.0), &im); }
-            q.w -= 110.0;
-            ui.text(q.top(26.0), &format!("{}   PID {}{}", p.desc, p.pid, if p.title.is_empty() { String::new() } else { format!("   {}", p.title) }), St::Bold, t.text);
-            for (j, x) in f.iter().take(k).enumerate() { let more = j == k - 1 && f.len() > k; ui.text(q.top(19.0), &if more { lf!("{x}  ve {} dosya daha", "{x}  and {} more files", f.len() - k) } else { x.clone() }, St::Small, t.dim); }
+        let foot = c.bottom(24.0);
+        ui.text(foot, tl("Sınırlar Nabız açıkken geçerlidir. Windows indirme hızını sınırlatmıyor, yalnız yükleme hızı ve miktar sınırlanır.", "Limits work while Pulse is running. Windows does not allow limiting download speed, only upload speed and amount."), St::Small, t.dim);
+        let wide = c.w > 700.0;
+        let cs = self.header(ui, &mut c, &[(tl("Uygulama", "App"), 1.0, Al::L), if wide { (tl("Hız", "Speed"), 88.0, Al::R) } else { ("", 0.0, Al::R) }, (tl("Bugün", "Today"), 84.0, Al::R), if wide { (tl("30 gün", "30 days"), 84.0, Al::R) } else { ("", 0.0, Al::R) }, (tl("Sınır", "Limit"), 160.0, Al::L), (tl("Durum", "Status"), 118.0, Al::L)]);
+        let q = fold(&self.search.s);
+        let mut v: Vec<_> = self.nt.rows.iter().filter(|i| (q.is_empty() || fold(&i.name).contains(&q) || i.exe.contains(&q)) && (!self.nt.only || self.set.nets.iter().any(|l| l.exe == i.exe))).cloned().collect();
+        let lim = |me: &App, e: &str| me.set.nets.iter().find(|l| l.exe == e).cloned();
+        // Fare listedeyken ya da bir satır açıkken satırlar yer değiştirmez.
+        let by = self.sorts[5];
+        if self.nt.by == Some(by) && (self.nt.sel.is_some() || ui.hover(c)) { let o = &self.nt.order; v.sort_by_cached_key(|i| o.iter().position(|e| *e == i.exe).unwrap_or(o.len())); }
+        else {
+            self.sorted(&mut v, |i, k| match k { 1 => (i.speed, String::new()), 2 => (self.nc.used(&i.exe), String::new()), 3 => (i.month, String::new()),
+                4 => (lim(self, &i.exe).map_or(0, |l| 1 + l.mb as u64 * 1024 + l.up as u64), String::new()), 5 => (lim(self, &i.exe).map_or(0, |l| 1 + matches!(self.nc.state(&l), State::Cut | State::Off) as u64), String::new()), _ => (0, fold(&i.name)) });
+            self.nt.by = Some(by);
+            if q.is_empty() && !self.nt.only { self.nt.order = v.iter().map(|i| i.exe.clone()).collect(); }
         }
+        if v.is_empty() { ui.g.text(c, if self.nt.only { tl("Sınırı olan uygulama yok. Tümü'nden bir uygulamaya tıkla.", "No limited apps. Pick one from All.") } else { tl("Gösterilecek bir şey yok.", "Nothing to show.") }, St::Body, t.dim, Al::C); return; }
+        let sel = self.nt.sel.clone();
+        let hs: Vec<f32> = v.iter().map(|i| if sel.as_deref() == Some(&i.exe) { 180.0 } else { 38.0 }).collect();
+        let mut sc = self.scroll[5];
+        ui.scroll(111, c, hs.iter().sum(), &mut sc); self.scroll[5] = sc;
+        ui.g.clip(c); ui.clip = c;
+        let mut y = c.y - sc;
+        let (mut set, mut pick, mut free, mut show) = (None, None, None, None);
+        for (it, h) in v.iter().zip(hs) {
+            let row = r(c.x, y, c.w - 13.0, h); y += h;
+            if row.y + h < c.y || row.y > c.y + c.h { continue; }
+            let l = lim(self, &it.exe); let st = l.as_ref().map(|l| self.nc.state(l));
+            let open = h > 40.0;
+            if open { ui.g.rrect(r(row.x, row.y + 1.0, row.w, h - 5.0), 8.0, t.raise, 0.6); }
+            let hit = r(row.x, row.y, row.w, 38.0);
+            let sys = it.exe.is_empty();
+            if ui.hover(hit) && !sys { ui.hand = true; } if !open { ui.glow(aid(("sinir", &it.exe)), hit, 6.0, 0.5); }
+            let at = |i: usize| r(cs[i].x, row.y, cs[i].w, 38.0).pad(8.0);
+            let used = self.nc.used(&it.exe);
+            let mut a = at(0); let ic = a.left(26.0);
+            if let Some(im) = self.icon_of(&it.path) { ui.g.icon(r(ic.x, ic.y + 10.0, 18.0, 18.0), &im); } else { ui.g.text(ic, "\u{E737}", St::Icon, t.dim, Al::L); }
+            ui.text(a, &it.name, if l.is_some() { St::Bold } else { St::Body }, if it.keys.is_empty() { t.dim } else { t.text });
+            let num = |ui: &mut Ui, i: usize, b: u64, s: String, bold: bool| ui.g.text(at(i), &if b == 0 { "—".into() } else { s }, if bold { St::Bold } else { St::Small }, if b == 0 { t.dim } else { t.text }, Al::R);
+            if wide { num(ui, 1, it.speed, rate(it.speed), false); num(ui, 3, it.month, bytes(it.month), false); }
+            num(ui, 2, used, bytes(used), true);
+            let mut a = at(4);
+            match &l {
+                Some(l) if l.mb > 0 => {
+                    let max = (l.mb as u64) << 20; let p = used as f32 / max as f32;
+                    a.top(5.0); let mut tx = lf!("günde {}", "{} a day", bytes(max)); if l.up > 0 { tx += &format!("  ↑ {}", rate(l.up as u64 * 1024)); }
+                    ui.text(a.top(18.0), &tx, St::Small, t.text); a.top(3.0);
+                    ui.bar(aid(("netbar", &it.exe)), false, a.top(4.0), p, if p >= 1.0 { t.red } else if p >= 0.8 { t.amber } else { t.accent });
+                }
+                Some(l) if l.up > 0 => ui.text(a, &format!("↑ {}", rate(l.up as u64 * 1024)), St::Small, t.text),
+                _ => ui.text(a, "—", St::Small, t.dim),
+            }
+            let (tx, col) = match st { Some(State::Off) => (tl("İnternet kapalı", "Internet off"), t.red), Some(State::Cut) => (tl("Doldu, kesik", "Used up, cut"), t.red), Some(State::Freed) => (tl("Bugün serbest", "Allowed today"), t.amber), Some(State::NoRight) => (tl("Yetki yok", "No access"), t.amber), _ if sys => (tl("Sınırlanamaz", "Can't be limited"), t.dim), _ if it.keys.is_empty() => (tl("Çalışmıyor", "Not running"), t.dim), Some(State::Fine) => (tl("Sınırlı", "Limited"), t.accent), None => (tl("Serbest", "Free"), t.dim) };
+            ui.text(at(5), tx, St::Small, col);
+            if ui.click(hit) && !sys { pick = Some(if open { None } else { Some((it.exe.clone(), l.clone())) }); }
+            if !open { continue; }
+            let mut e = r(row.x + 34.0, row.y + 38.0, row.w - 46.0, h - 46.0);
+            // Sağda uygulamanın portları; hepsi yandaki sekmede.
+            if e.w > 660.0 {
+                let mut p = e.right(e.w - 450.0); p.h = 108.0; ui.g.rrect(p, 8.0, t.panel, 1.0); let mut p = p.pad(14.0); p.top(8.0);
+                ui.text(p.top(20.0), tl("Portlar", "Ports"), St::Bold, t.text);
+                if let Some(cs) = &self.conns {
+                    let mine: Vec<_> = cs.iter().filter(|x| it.keys.iter().any(|k| k.0 == x.pid)).collect();
+                    let mut ls: Vec<u16> = mine.iter().filter(|x| x.state == tl("Dinliyor", "Listening")).map(|x| x.lport).collect(); ls.sort_unstable(); ls.dedup();
+                    let mut far: Vec<&str> = mine.iter().filter(|x| x.state == tl("Bağlı", "Connected") && !x.remote.starts_with("127.") && !x.remote.starts_with("[::1]")).map(|x| x.remote.as_str()).collect(); far.sort_unstable(); far.dedup();
+                    let li = if ls.is_empty() { tl("yok", "none").to_string() } else { ls.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ") };
+                    ui.text(p.top(20.0), &lf!("Dinlediği: {li}", "Listening: {li}"), St::Small, t.dim);
+                    let k = far.len(); ui.text(p.top(20.0), &if k == 0 { tl("Bağlı olduğu adres yok", "Not connected anywhere").to_string() } else { lf!("Bağlı: {}{}", "Connected: {}{}", far[0], if k > 1 { lf!(" ve {} adres daha", " and {} more", k - 1) } else { String::new() }) }, St::Small, t.dim);
+                    p.top(2.0); let mut q = p.top(26.0);
+                    if !mine.is_empty() && ui.lbutton(&mut q, "", tl("Hepsini göster", "Show all"), Kind::Ghost) { show = Some(it.name.clone()); }
+                } else { ui.text(p.top(20.0), tl("Okunuyor…", "Reading…"), St::Small, t.dim); }
+            }
+            let mut ch = false; let off = l.as_ref().is_some_and(|l| l.cut);
+            let mut typed = false;
+            for (k, id, name, unit, ps, ls) in [
+                (0, 3, tl("Günde en çok", "Per day"), "GB", [0.0, 1.0, 5.0, 20.0], [tl("Sınırsız", "None"), "1", "5", "20"]),
+                (1, 4, tl("Yükleme hızı", "Upload speed"), tl("MB/sn", "MB/s"), [0.0, 0.25, 1.0, 5.0], [tl("Sınırsız", "None"), tl("0,25", "0.25"), "1", "5"])] {
+                let mut a = e.top(34.0); e.top(4.0);
+                let x = if k == 0 { &mut self.nt.gb } else { &mut self.nt.up };
+                ui.text(a.left(104.0), name, St::Body, t.text);
+                typed |= ui.textbox(id, a.left(84.0).mid(30.0), x, "∞", ""); ui.text(a.left(54.0).pad(6.0), unit, St::Small, t.dim);
+                let now = number(&x.s); let mut z = a.mid(30.0);
+                if let Some(i) = ui.seg(&mut z, &ls, ps.iter().position(|p| *p == now).unwrap_or(9)) { x.set(if i == 0 { "" } else { ls[i] }); ch = true; }
+            }
+            let (mb, up) = ((number(&self.nt.gb.s) * 1024.0).ceil().min(4e9) as u32, (number(&self.nt.up.s) * 1024.0).ceil().min(9e5) as u32);
+            // Yazarken ara değerler (100 yazarken 1) uygulanmasın.
+            if typed { self.nt.pend = Some((crate::netcap::Limit { exe: it.exe.clone(), name: it.name.clone(), mb, up, cut: off }, std::time::Instant::now())); }
+            if ch { set = Some((it.exe.clone(), it.name.clone(), mb, up, off)); }
+            let mut a = e.top(30.0); e.top(4.0);
+            if ui.lbutton(&mut a, "", if off { tl("İnterneti aç", "Turn internet on") } else { tl("İnterneti kes", "Cut internet") }, if off { Kind::Primary } else { Kind::Danger }) { set = Some((it.exe.clone(), it.name.clone(), mb, up, !off)); }
+            if matches!(st, Some(State::Cut | State::Freed)) { let cut = st == Some(State::Cut); if ui.lbutton(&mut a, "", if cut { tl("Bugün serbest bırak", "Allow for today") } else { tl("Yine kes", "Cut again") }, Kind::Plain) { free = Some((it.exe.clone(), cut)); } }
+            if l.is_some() && ui.lbutton(&mut a, "", tl("Sınırı kaldır", "Remove limit"), Kind::Plain) { self.nt.gb.set(""); self.nt.up.set(""); set = Some((it.exe.clone(), it.name.clone(), 0, 0, false)); }
+            let msg = match st {
+                Some(State::NoRight) => tl("Bu uygulama daha yüksek yetkiyle çalışıyor. Sınır için Nabız'ı yönetici olarak aç.", "This app has higher rights. Run Pulse as administrator to limit it."),
+                Some(_) if self.nc.late(&it.keys) => tl("Şu an açık. Sınırın tam çalışması için uygulamayı bir kez kapatıp aç.", "It is running now. Restart it once for the limit to work fully."), _ => "",
+            };
+            ui.text(e, msg, St::Small, t.amber);
+        }
+        ui.g.unclip(); ui.clip = r(0.0, 0.0, 1e6, 1e6);
+        if let Some(p) = pick {
+            *ui.focus = 0; self.net_apply(); self.refresh();
+            let n = |v: f64| if v == 0.0 { String::new() } else { let x = crate::util::num(v, 2); if x.contains([',', '.']) { x.trim_end_matches('0').trim_end_matches([',', '.']).to_string() } else { x } };
+            self.nt.gb.set(""); self.nt.up.set("");
+            self.nt.sel = p.map(|(e, l)| { if let Some(l) = l { self.nt.gb.set(&n(l.mb as f64 / 1024.0)); self.nt.up.set(&n(l.up as f64 / 1024.0)); } e });
+        }
+        if let Some((e, n, m, u, k)) = set { self.nt.pend = None; self.net_set(&e, &n, m, u, k); }
+        if let Some(n) = show { *ui.focus = 0; self.net_view(1); self.search.set(&n); }
+        if let Some((e, on)) = free { self.nc.free_today(&e, on); if let Some(s) = self.snap.clone() { self.net_tick(&s, true); } }
+    }
+
+    pub fn note_h(&self) -> f32 {
+        match &self.note {
+            Some(Note::Lock(k)) => 148.0 + if k.busy || k.closed { 24.0 } else if k.users.is_empty() { 44.0 } else { k.users.len().min(4) as f32 * 54.0 },
+            Some(Note::Net(_, late)) => if *late { 200.0 } else { 164.0 },
+            None => 100.0,
+        }
+    }
+    /// "Dosya kullanımda" ve "internet sınırı doldu" küçük penceresi.
+    pub fn note_ui(&mut self, ui: &mut Ui, b: R) {
+        let t = ui.t;
+        ui.g.rect(b, t.panel, 1.0); ui.g.rect(r(b.x, b.y, b.w, 3.0), t.accent, 1.0);
+        let mut c = b.inset(20.0);
+        let mut f = c.bottom(34.0);
+        let (mut shut, mut free, mut rel) = (false, None, None);
+        match &self.note {
+            Some(Note::Lock(k)) => {
+                let one = k.users.len() == 1;
+                let head = if k.busy { tl("Kim kullanıyor, bakılıyor…", "Finding who is using it…").to_string() } else if k.closed { tl("Artık serbest", "It is free now").to_string() } else if k.users.is_empty() { tl("Kimin kullandığı bulunamadı", "Could not find who is using it").to_string() } else if one { lf!("{} kullanıyor", "{} is using it", k.users[0].name) } else { lf!("{} program kullanıyor", "{} programs are using it", k.users.len()) };
+                ui.text(c.top(28.0), &head, St::Title, t.text);
+                ui.text(c.top(22.0), &k.name, St::Body, t.dim); c.top(10.0);
+                if k.busy { ui.text(c.top(24.0), tl("Büyük klasörlerde birkaç saniye sürebilir.", "Large folders can take a few seconds."), St::Body, t.dim); }
+                else if k.closed { ui.text(c.top(24.0), if k.hwnd != 0 { tl("Şimdi Windows penceresinde Yeniden Dene'ye bas.", "Now press Try Again in the Windows box.") } else { tl("Dosyayı şimdi silebilir veya taşıyabilirsin.", "You can delete or move it now.") }, St::Body, t.accent); }
+                else if k.users.is_empty() { ui.g.para(c, k.error.as_deref().unwrap_or(if self.admin { tl("Program az önce bırakmış olabilir, yeniden dene.", "It may have just been released; try again.") } else { tl("Az önce bırakılmış olabilir, yeniden dene. Sistem programlarını görmek için Nabız'ı yönetici olarak aç.", "It may have just been released; try again. To see system programs, run Pulse as administrator.") }), St::Body, t.dim); }
+                for u in k.users.iter().take(if k.busy || k.closed { 0 } else { 4 }) {
+                    let q = c.top(48.0); c.top(6.0);
+                    ui.g.rrect(q, 8.0, t.raise, 0.6);
+                    let mut q = q.pad(12.0);
+                    let mut a = q.right(170.0).mid(30.0);
+                    match u.st {
+                        0 => if ui.rbutton(&mut a, "", tl("Kapat", "Close"), Kind::Danger) { rel = Some(u.clone()); },
+                        1 => ui.g.text(a, tl("Kapanıyor…", "Closing…"), St::Small, t.dim, Al::R),
+                        2 => if ui.rbutton(&mut a, "", tl("Zorla kapat", "Force close"), Kind::Danger) { rel = Some(u.clone()); },
+                        3 => if ui.rbutton(&mut a, "", tl("Yönetici olarak kapat", "Close as admin"), Kind::Danger) { rel = Some(u.clone()); },
+                        _ => {}
+                    }
+                    let mut q = q.mid(40.0);
+                    ui.text(q.top(21.0), &u.name, St::Bold, t.text);
+                    let s = match u.st { 2 => tl("Kapanmadı. Zorlarsan kaydedilmeyen işin gider.", "Did not close. Forcing loses unsaved work."), 3 => tl("Kapatmak için yönetici izni gerekiyor.", "Closing it needs admin permission."), 4 => tl("Windows'un parçası, buradan kapatılmaz.", "Part of Windows; not closed from here."), _ if !u.title.is_empty() => &u.title, _ => &u.file };
+                    ui.text(q, s, St::Small, if u.st == 2 || u.st == 3 { t.amber } else { t.dim });
+                }
+                if ui.rbutton(&mut f, "", if k.closed { tl("Tamam", "OK") } else { tl("Vazgeç", "Cancel") }, if k.closed { Kind::Primary } else { Kind::Plain }) { shut = true; }
+                if k.part && !k.busy { ui.text(f, tl("Klasör çok büyük, tarama yarım kaldı.", "Very large folder; the scan was cut short."), St::Small, t.dim); }
+            }
+            Some(Note::Net(l, late)) => {
+                ui.text(c.top(28.0), &lf!("{} internet sınırına ulaştı", "{} reached its internet limit", l.name), St::Title, t.text);
+                ui.text(c.top(24.0), &lf!("Bugünkü {} doldu. İnterneti gece yarısına kadar kesik.", "Today's {} is used up. Its internet is cut until midnight.", bytes((l.mb as u64) << 20)), St::Body, t.dim); c.top(6.0);
+                if *late { ui.g.para(c, tl("Uygulama sınırdan önce açılmıştı, süren indirmesi devam edebilir. Tamamen kesmek için kapatıp aç.", "The app was open before the limit was set, so a running download may go on. Restart it to cut it fully."), St::Small, t.amber); }
+                if ui.rbutton(&mut f, "", tl("Tamam", "OK"), Kind::Primary) { shut = true; }
+                if ui.rbutton(&mut f, "", tl("Bugün serbest bırak", "Allow for today"), Kind::Ghost) { free = Some(l.exe.clone()); shut = true; }
+            }
+            None => {}
+        }
+        if let Some(u) = rel { self.release_file(u); }
+        if let Some(e) = free { self.nc.free_today(&e, true); if let Some(s) = self.snap.clone() { self.net_tick(&s, true); } }
+        if shut { self.note_close(); }
     }
 
     fn settings(&mut self, ui: &mut Ui, mut c: R) {
@@ -757,7 +927,7 @@ impl App {
         let x = line(ui, tl("Her zaman üstte", "Always on top"), tl("Oyun veya tam pencere uygulamaların üstünde kalsın", "Stay above games and full-window apps")); if ui.toggle(tg(x), self.set.top) { self.set.top = !self.set.top; ch = true; self.top_changed = true; }
         let x = line(ui, tl("Kapatınca arka planda kal", "Keep running when closed"), tl("X'e basınca saatin yanına iner, geçmiş kaydı ve RAM alarmı sürer", "X hides it next to the clock; history, alerts and protection keep working")); if ui.toggle(tg(x), self.set.tray) { self.set.tray = !self.set.tray; ch = true; }
         let x = line(ui, tl("Windows ile başlat", "Start with Windows"), tl("Pencere açmadan, saatin yanındaki simgede başlar", "Starts next to the clock without opening a window")); if ui.toggle(tg(x), self.auto_on) { self.autostart(!self.auto_on); }
-        let x = line(ui, tl("Nabız'ı açan kısayol", "Shortcut that opens Nabız"), if self.set.key && !crate::SHOW.load(std::sync::atomic::Ordering::Relaxed) { tl("Ctrl+Alt+N'yi başka bir program kullanıyor", "Another program uses Ctrl+Alt+N") } else { tl("Ctrl+Alt+N ile her yerde açılır", "Ctrl+Alt+N opens it anywhere") }); if ui.toggle(tg(x), self.set.key) { self.set.key = !self.set.key; self.hot_changed = true; ch = true; }
+        let x = line(ui, tl("Nabız'ı açan kısayol", "Shortcut that opens Pulse"), if self.set.key && !crate::SHOW.load(std::sync::atomic::Ordering::Relaxed) { tl("Ctrl+Alt+N'yi başka bir program kullanıyor", "Another program uses Ctrl+Alt+N") } else { tl("Ctrl+Alt+N ile her yerde açılır", "Ctrl+Alt+N opens it anywhere") }); if ui.toggle(tg(x), self.set.key) { self.set.key = !self.set.key; self.hot_changed = true; ch = true; }
         let hk = crate::find::hot_name();
         let x = line(ui, tl("Hızlı arama kısayolu", "Quick search shortcut"), &if self.set.find && hk.is_empty() { tl("Kısayolu başka bir program kullanıyor, üstteki Ara düğmesi çalışır", "Another program uses the shortcut; the Find button above still works").to_string() } else { lf!("{} ile her yerde açılır", "{} opens it anywhere", if hk.is_empty() { tl("Alt+Boşluk", "Alt+Space") } else { hk }) }); if ui.toggle(tg(x), self.set.find) { self.set.find = !self.set.find; self.hot_changed = true; ch = true; }
         let x = line(ui, tl("Pano geçmişi", "Clipboard history"), &if self.set.clip && !crate::clip::HOT.load(std::sync::atomic::Ordering::Relaxed) { tl("Ctrl+Alt+V başka bir programda, üstteki Pano düğmesi çalışır", "Ctrl+Alt+V is taken; the Clipboard button above still works") } else { tl("Ctrl+Alt+V açar. Şifreye benzeyenler kaydedilmez", "Ctrl+Alt+V opens it. Text that looks like a password is not saved") }); if ui.toggle(tg(x), self.set.clip) { self.set.clip = !self.set.clip; self.hot_changed = true; ch = true; }
@@ -766,7 +936,7 @@ impl App {
         let ms = [500u32, 1000, 2000, 5000]; let mut z = x.mid(34.0);
         if let Some(i) = ui.seg(&mut z, &[tl("0,5 sn", "0.5 s"), tl("1 sn", "1 s"), tl("2 sn", "2 s"), tl("5 sn", "5 s")], ms.iter().position(|m| *m == self.set.ms).unwrap_or(1)) { self.set.ms = ms[i]; self.sh.ms.store(ms[i], std::sync::atomic::Ordering::Relaxed); ch = true; }
         let x = line(ui, tl("Açık bir şeyi yoksa sormadan kapat", "Close without asking if nothing is open"), tl("Pencere, dosya, port veya alt süreç varsa yine sorar", "Still asks if there is a window, file, port or child process")); if ui.toggle(tg(x), self.set.skip_clean) { self.set.skip_clean = !self.set.skip_clean; ch = true; }
-        let x = line(ui, tl("Sağ tık menüsüne ekle", "Add to right-click menu"), tl("Dosya Gezgini'nde \"Nabız: Bunu kim kullanıyor?\"", "\"Nabız: Who is using this?\" in File Explorer"));
+        let x = line(ui, tl("Sağ tık menüsüne ekle", "Add to right-click menu"), tl("Dosya Gezgini'nde \"Nabız: Bunu kim kullanıyor?\"", "\"Pulse: Who is using this?\" in File Explorer"));
         if ui.toggle(tg(x), self.menu_on) { match services::menu_set(!self.menu_on) { Ok(()) => self.menu_on = !self.menu_on, Err(e) => { let e = nt::err_text(&e); self.toast(lf!("Menü değiştirilemedi: {e}", "Could not change the menu: {e}"), false); } } }
         let x = line(ui, tl("Süreç listesini dışa aktar", "Export process list"), tl("Masaüstüne Excel'in açabildiği bir CSV dosyası yazar", "Writes a CSV file for Excel to the desktop")); let mut z = x.mid(32.0);
         if ui.rbutton(&mut z, "\u{E8A5}", tl("Kaydet", "Save"), Kind::Plain) { if let Some(s) = self.snap.clone() { self.bus.run(move |b| {
@@ -1014,10 +1184,10 @@ impl App {
         match (&d.phase, &d.plan) {
             (Phase::Ask, None) => ls.push(L::Note(tl("Açık ne var diye bakılıyor…", "Checking what is open…").into(), t.dim)),
             (Phase::Ask, Some(p)) => {
-                if let Some(v) = &p.vital { title = lf!("{} kapatılamaz", "{} cannot be closed", d.title); ls.push(L::Note(lf!("{v} Windows'un çalışması için şart. Kapatılırsa bilgisayar o an mavi ekran verir, bu yüzden Nabız izin vermiyor.", "{v} is essential to Windows. Closing it would cause a blue screen at once, so Nabız does not allow it."), t.amber)); }
+                if let Some(v) = &p.vital { title = lf!("{} kapatılamaz", "{} cannot be closed", d.title); ls.push(L::Note(lf!("{v} Windows'un çalışması için şart. Kapatılırsa bilgisayar o an mavi ekran verir, bu yüzden Nabız izin vermiyor.", "{v} is essential to Windows. Closing it would cause a blue screen at once, so Pulse does not allow it."), t.amber)); }
                 else {
                     if p.targets.is_empty() { ls.push(L::Note(tl("Bu süreç zaten kapanmış.", "This process has already closed.").into(), t.dim)); }
-                    if p.is_self { ls.push(L::Note(tl("Bu, Nabız'ın kendisi. Kapatırsan bu pencere de gider.", "This is Nabız itself. Closing it closes this window too.").into(), t.amber)); }
+                    if p.is_self { ls.push(L::Note(tl("Bu, Nabız'ın kendisi. Kapatırsan bu pencere de gider.", "This is Pulse itself. Closing it closes this window too.").into(), t.amber)); }
                     if p.shell { ls.push(L::Note(tl("Bu, masaüstü ve görev çubuğu. Kapatırsan ekran boşalır; sağ tıkla > Gezgini yeniden başlat daha doğru.", "This is the desktop and taskbar. Closing it empties the screen; right-click > Restart Explorer is the better choice.").into(), t.amber)); }
                     let ws: Vec<&Win> = p.windows.iter().filter(|w| ids.iter().any(|k| k.0 == w.pid)).collect();
                     if !ws.is_empty() {
@@ -1102,7 +1272,7 @@ fn clock(s: u32) -> String { if s >= 86400 { "24:00".into() } else { format!("{:
 
 impl App {
     fn autostart(&mut self, on: bool) {
-        match services::autostart_set(on) { Ok(()) => { self.auto_on = on; self.toast(if on { tl("Nabız artık Windows ile arka planda açılacak.", "Nabız will now start in the background with Windows.") } else { tl("Nabız artık Windows ile açılmayacak.", "Nabız will no longer start with Windows.") }, true); } Err(e) => { let e = nt::err_text(&e); self.toast(lf!("Değiştirilemedi: {e}", "Could not change: {e}"), false); } }
+        match services::autostart_set(on) { Ok(()) => { self.auto_on = on; self.toast(if on { tl("Nabız artık Windows ile arka planda açılacak.", "Pulse will now start in the background with Windows.") } else { tl("Nabız artık Windows ile açılmayacak.", "Pulse will no longer start with Windows.") }, true); } Err(e) => { let e = nt::err_text(&e); self.toast(lf!("Değiştirilemedi: {e}", "Could not change: {e}"), false); } }
     }
     fn history(&mut self, ui: &mut Ui, mut head: R, mut c: R) {
         let t = ui.t;
@@ -1112,7 +1282,7 @@ impl App {
             let mut w = c.top(38.0); c.top(8.0);
             ui.g.rrect(w, 7.0, t.blue, 0.13); w = w.pad(12.0).mid(28.0);
             if ui.rbutton(&mut w, "", tl("Windows ile başlat", "Start with Windows"), Kind::Primary) { self.autostart(true); }
-            ui.text(w, tl("Uygulama süreleri yalnız Nabız çalışırken yazılır. Hiç gün kaçmasın diye arka planda kendiliğinden açılsın mı?", "App times are recorded only while Nabız runs. Start it in the background with Windows so no day is missed?"), St::Body, t.text);
+            ui.text(w, tl("Uygulama süreleri yalnız Nabız çalışırken yazılır. Hiç gün kaçmasın diye arka planda kendiliğinden açılsın mı?", "App times are recorded only while Pulse runs. Start it in the background with Windows so no day is missed?"), St::Body, t.text);
         }
         // 60 günlük çubuklar
         let mut g = c.top(128.0); c.top(10.0);
@@ -1173,7 +1343,7 @@ impl App {
         let mut m: std::collections::BTreeMap<&str, crate::history::Use> = Default::default();
         for (_, x) in sel { for (p, u) in &x.apps { let e = m.entry(p).or_default(); e.name = u.name.clone(); e.front += u.front; e.open += u.open; } }
         let mut v: Vec<(&str, crate::history::Use)> = m.into_iter().collect();
-        if v.is_empty() { ui.g.text(c, if on == 0 { "" } else { tl("Bu dönemde Nabız çalışmadığı için uygulama kaydı yok. Bundan sonrası burada birikecek.", "Nabız was not running in this period, so there is no app record. From now on it builds up here.") }, St::Body, t.dim, Al::C); return; }
+        if v.is_empty() { ui.g.text(c, if on == 0 { "" } else { tl("Bu dönemde Nabız çalışmadığı için uygulama kaydı yok. Bundan sonrası burada birikecek.", "Pulse was not running in this period, so there is no app record. From now on it builds up here.") }, St::Body, t.dim, Al::C); return; }
         let cs = self.header(ui, &mut c, &[(tl("Uygulama", "App"), 0.5, Al::L), (tl("Kullanımdaki payı", "Share of use"), 0.5, Al::L), (tl("Kullanıldı", "Used"), 120.0, Al::R), (tl("Penceresi açıktı", "Window open"), 140.0, Al::R)]);
         self.sorted(&mut v, |(_, u), i| match i { 0 => (0, fold(&u.name)), 3 => (u.open as u64, String::new()), _ => ((u.front as u64) << 24 | u.open as u64, String::new()) });
         let top = v.iter().map(|x| x.1.front).max().unwrap_or(1).max(1) as f32;

@@ -6,6 +6,7 @@ nabiz.ini
 gecmis/
 pano/
 koruma.txt
+internet.txt
 *.csv
 # Yalnız bu bilgisayara ait notlar
 b.sh

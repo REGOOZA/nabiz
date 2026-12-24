@@ -38,9 +38,9 @@ pub fn base(p: &str) -> &str { p.rsplit(['\\', '/']).next().unwrap_or(p) }
 #[derive(Clone)]
 pub struct Settings {
     /// Çalışma modlarının uygulama listeleri ve açık olan mod ile geri açılacaklar.
-    pub modes: [Vec<String>; 3], pub mode_on: Option<(usize, Vec<String>)>, pub find: bool, pub key: bool, pub clip: bool, pub sleep: bool, pub sleep_min: u32, pub sleeps: Vec<String>, pub light: bool, pub top: bool, pub ms: u32, pub skip_clean: bool, pub page: u8, pub view: u8, pub alarm: u32, pub tray: bool, pub told: bool, pub guard: bool, pub motion: bool, pub exempt: Vec<String>, pub caps: Vec<(String, u32)> }
+    pub modes: [Vec<String>; 3], pub mode_on: Option<(usize, Vec<String>)>, pub find: bool, pub key: bool, pub clip: bool, pub sleep: bool, pub sleep_min: u32, pub sleeps: Vec<String>, pub light: bool, pub top: bool, pub ms: u32, pub skip_clean: bool, pub page: u8, pub view: u8, pub alarm: u32, pub tray: bool, pub told: bool, pub guard: bool, pub motion: bool, pub exempt: Vec<String>, pub caps: Vec<(String, u32)>, pub nets: Vec<crate::netcap::Limit> }
 impl Default for Settings {
-    fn default() -> Self { Settings { light: false, top: false, ms: 1000, skip_clean: false, page: 0, view: 0, alarm: 90, tray: true, told: false, guard: true, motion: true, exempt: vec![], caps: vec![], modes: Default::default(), mode_on: None, find: true, key: true, clip: true, sleep: false, sleep_min: 15, sleeps: vec![] } }
+    fn default() -> Self { Settings { light: false, top: false, ms: 1000, skip_clean: false, page: 0, view: 0, alarm: 90, tray: true, told: false, guard: true, motion: true, exempt: vec![], caps: vec![], nets: vec![], modes: Default::default(), mode_on: None, find: true, key: true, clip: true, sleep: false, sleep_min: 15, sleeps: vec![] } }
 }
 fn file() -> PathBuf { std::env::current_exe().unwrap_or_default().with_file_name("nabiz.ini") }
 impl Settings {
@@ -50,6 +50,7 @@ impl Settings {
         for l in std::fs::read_to_string(f).unwrap_or_default().lines() {
             let Some((k, v)) = l.split_once('=') else { continue };
             if let Some(e) = k.strip_prefix("sinir:") { if let Ok(m) = v.trim().parse::<u32>() { s.caps.push((e.to_string(), m.max(32))); } continue; }
+            if let Some(e) = k.strip_prefix("internet:") { if let Some(l) = crate::netcap::Limit::parse(e, v) { s.nets.push(l); } continue; }
             if let Some(i) = k.strip_prefix("mod:").and_then(|i| i.parse::<usize>().ok()).filter(|i| *i < 3) { s.modes[i] = v.split('|').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect(); continue; }
             if k == "mod_acik" { let mut q = v.split('|'); if let Some(i) = q.next().and_then(|i| i.trim().parse::<usize>().ok()).filter(|i| *i < 3) { s.mode_on = Some((i, q.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())); } continue; }
             if k == "uyuyan" { s.sleeps.push(v.trim().to_lowercase()); continue; }
@@ -58,7 +59,7 @@ impl Settings {
             match k.trim() {
                 "acik_tema" => s.light = n == 1, "ustte" => s.top = n == 1,
                 "yenileme_ms" => s.ms = n.clamp(500, 5000), "bos_sorma" => s.skip_clean = n == 1,
-                "sayfa" => s.page = n.min(9) as u8, "gorunum" => s.view = n.min(2) as u8, "ram_alarmi" => s.alarm = n.min(99), "arka_planda_kal" => s.tray = n == 1, "tepsi_soylendi" => s.told = n == 1, "donma_korumasi" => s.guard = n == 1, "animasyon" => s.motion = n == 1, "hizli_arama" => s.find = n == 1, "uyut" => s.sleep = n == 1, "uyut_dakika" => s.sleep_min = n.clamp(1, 240), "pano_gecmisi" => s.clip = n == 1, "acma_kisayolu" => s.key = n == 1, _ => {}
+                "sayfa" => s.page = if n == 6 { 0 } else { n.min(9) as u8 }, "gorunum" => s.view = n.min(2) as u8, "ram_alarmi" => s.alarm = n.min(99), "arka_planda_kal" => s.tray = n == 1, "tepsi_soylendi" => s.told = n == 1, "donma_korumasi" => s.guard = n == 1, "animasyon" => s.motion = n == 1, "hizli_arama" => s.find = n == 1, "uyut" => s.sleep = n == 1, "uyut_dakika" => s.sleep_min = n.clamp(1, 240), "pano_gecmisi" => s.clip = n == 1, "acma_kisayolu" => s.key = n == 1, _ => {}
             }
         }
         s
@@ -73,6 +74,7 @@ impl Settings {
         for e in &self.sleeps { o += &format!("uyuyan={e}\n"); }
         for e in &self.exempt { o += &format!("muaf={e}\n"); }
         for (e, m) in &self.caps { o += &format!("sinir:{e}={m}\n"); }
+        for l in &self.nets { o += &l.text(); }
         for (i, m) in self.modes.iter().enumerate() { if !m.is_empty() { o += &format!("mod:{i}={}\n", m.join("|")); } }
         if let Some((i, l)) = &self.mode_on { o += &format!("mod_acik={i}|{}\n", l.join("|")); }
         let _ = std::fs::write(f, o);

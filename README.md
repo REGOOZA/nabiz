@@ -2,7 +2,7 @@
 
 **Windows için Rust ile yazılmış, hafif ve kapsamlı bir görev yöneticisi.**
 
-Bir programı kapatmadan önce neyin açık kaldığını söyler, bilgisayarı donduracak uygulamayı fark edip sorar, son 60 günde neyi ne kadar kullandığını gösterir. Saatin yanında beklerken 2-3 MB RAM tutar.
+Bir programı kapatmadan önce neyin açık kaldığını söyler, bilgisayarı donduracak uygulamayı fark edip sorar, son 60 günde neyi ne kadar kullandığını gösterir. Saatin yanında beklerken 3-4 MB RAM tutar.
 
 *[English summary below](#english)*
 
@@ -20,6 +20,7 @@ Windows'un Görev Yöneticisi bir programı sorgusuz kapatır, kaydetmediğin i�
 - **Donma koruması.** Bellek biterken hızla şişen uygulamayı duraklatır ve küçük bir pencereyle sorar. Cevap gelmezse kapatır.
 - **Uyuyan uygulamalar.** Senin seçtiğin uygulamaları bakmadığın zaman dondurup RAM'ini boşaltır, dönünce uyandırır.
 - **Uygulama başına internet.** Anlık hız ve toplam kullanım.
+- **İnternet sınırı.** Ağ sayfası her uygulamanın bugün ve son 30 günde ne kadar internet kullandığını gösterir. "Steam günde en çok 5 GB" gibi günlük miktar ve yükleme hızı sınırı koyabilir, ya da internetini tek düğmeyle kesebilirsin. Dolunca o uygulamanın interneti gece yarısına kadar kesilir. İndirme hızı sınırlanamaz, Windows buna sürücüsüz izin vermiyor.
 
 ![Bellek sayfası](resimler/bellek.png)
 
@@ -28,7 +29,7 @@ Windows'un Görev Yöneticisi bir programı sorgusuz kapatır, kaydetmediğin i�
 ### Geçmiş ve disk
 - **60 günlük kayıt.** Bilgisayar hangi gün ne kadar açık kaldı, hangi uygulama ne kadar kullanıldı.
 - **Disk temizliği.** Klasör boyutları, büyük dosyalar, kopyalar. Silinen her şey Geri Dönüşüm Kutusu'na gider.
-- **Kim kullanıyor?** Silinmeyen dosyayı ya da çıkarılamayan USB'yi hangi program tutuyor, bulur.
+- **Dosya kullanımda mı?** Windows "Dosya Kullanılıyor" hatası verince küçük bir pencere kendiliğinden açılır, dosyayı tutan programı söyler ve oradan kapatır. Sağ tık menüsünden de çağrılır.
 
 ### Günlük kolaylıklar
 - **Hızlı arama:** uygulama, dosya ve "chrome kapat" gibi komutlar.
@@ -52,7 +53,7 @@ Windows'un Görev Yöneticisi bir programı sorgusuz kapatır, kaydetmediğin i�
 
 | Durum | Nabız | Windows Görev Yöneticisi |
 |---|---|---|
-| Saatin yanında beklerken | 2-3 MB | - |
+| Saatin yanında beklerken | 3-4 MB | - |
 | Pencere açık | 25-37 MB | ölçülmedi |
 | Görev çubuğunda küçültülmüş | ölçülmedi | yaklaşık 104 MB |
 
@@ -91,14 +92,14 @@ Arayüz kütüphanesi ya da web tarayıcısı yok: pencere doğrudan Direct2D il
 
 ## English
 
-**Nabız** ("pulse") is a lightweight, full-featured task manager for Windows, written in Rust.
+**Pulse** (called **Nabız** on Turkish Windows) is a lightweight, full-featured task manager for Windows, written in Rust.
 
 - **Asks before it kills:** warns about unsaved documents, open files and child processes.
 - **Freeze protection:** pauses a runaway app before memory runs out, then asks you.
 - **Memory tools:** per-app RAM limits, leak warnings, sleeping apps.
 - **60-day history** of uptime and app usage, stored only on your PC.
-- **Extras:** disk cleanup, "who is using this file?", quick search, encrypted clipboard history, work modes, per-app network usage.
-- Uses about 2-3 MB of RAM in the tray and 25-37 MB with the window open.
+- **Extras:** disk cleanup, a popup that names the program behind a "File In Use" error, per-app internet usage for today and the last 30 days, daily limits and an internet off switch per app, quick search, encrypted clipboard history, work modes, per-app network usage.
+- Uses about 3-4 MB of RAM in the tray and 25-37 MB with the window open.
 - The interface is Turkish on Turkish Windows and English everywhere else.
 
 There is no prebuilt binary yet. Install Rust (MSVC) with the Visual Studio Build Tools, then run `cargo build --release`.

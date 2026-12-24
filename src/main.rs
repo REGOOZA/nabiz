@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Nabız: hafif Windows görev yöneticisi.
 #[macro_use] mod lang;
-mod actions; mod app; mod clip; mod disk; mod find; mod gfx; mod guard; mod history; mod icons; mod locks; mod mem; mod modes; mod nt; mod sampler; mod services; mod setup; mod sleep; mod util; mod views;
+mod actions; mod app; mod busy; mod clip; mod disk; mod find; mod gfx; mod guard; mod history; mod icons; mod locks; mod mem; mod modes; mod netcap; mod usage; mod nt; mod sampler; mod services; mod setup; mod sleep; mod util; mod views;
 
 use crate::lang::tl;
 use app::{App, Bus, WM_WAKE};
@@ -9,7 +9,7 @@ use gfx::*;
 use nt::{pw, wide};
 use std::cell::RefCell;
 use std::sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc};
-use windows::core::{w, PCWSTR, PWSTR};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -40,7 +40,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if let Some(c) = headless(&a) { std::process::exit(c); }
     let r = match setup::wanted(&a) { Some(k) => setup::run(k, &a), None => run(&a) };
-    if let Err(e) = r { let m = wide(&lf!("Nabız açılamadı: {}", "Nabız could not open: {}", nt::err_text(&e))); unsafe { MessageBoxW(None, pw(&m), w!("Nabız"), MB_ICONERROR); } }
+    if let Err(e) = r { let m = wide(&lf!("Nabız açılamadı: {}", "Pulse could not open: {}", nt::err_text(&e))); unsafe { MessageBoxW(None, pw(&m), pw(&wide(lang::app())), MB_ICONERROR); } }
 }
 
 /// Yönetici izniyle açılan, tek bir işi yapıp kapanan kısa süreç.
@@ -57,8 +57,9 @@ fn headless(a: &[String]) -> Option<i32> {
 }
 
 fn run(a: &[String]) -> windows::core::Result<()> {
-    let hidden = a.iter().any(|x| x == "--tepsi");
     let path = (a.len() == 2 && a[0] == "--kilit").then(|| a[1].clone());
+    // Sağ tıktan gelince yalnız küçük pencere açılır.
+    let hidden = path.is_some() || a.iter().any(|x| x == "--tepsi");
     unsafe {
         // Tek kopya: ikinci açılış var olan pencereyi öne getirir.
         let _m = CreateMutexW(None, false, w!("Local\\NabizTekKopya"));
@@ -87,11 +88,12 @@ fn run(a: &[String]) -> windows::core::Result<()> {
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as _), Default::default());
         let (ww, hh) = ((1180.0 * dpi).min((wa.right - wa.left) as f32 * 0.96) as i32, (740.0 * dpi).min((wa.bottom - wa.top) as f32 * 0.94) as i32);
-        let hwnd = CreateWindowExW(Default::default(), CLASS, w!("Nabız"), WS_OVERLAPPEDWINDOW, (wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - hh) / 2, ww, hh, None, None, Some(hi), None)?;
+        let hwnd = CreateWindowExW(Default::default(), CLASS, pw(&wide(lang::app())), WS_OVERLAPPEDWINDOW, (wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - hh) / 2, ww, hh, None, None, Some(hi), None)?;
         let set = util::Settings::load();
         let sh = Arc::new(sampler::Shared::new(set.ms));
         let bus = Bus { q: Default::default(), hwnd: hwnd.0 as isize };
         let mut app = App::new(set, bus.clone(), sh.clone());
+        app.nc = netcap::NetCap::new(a);
         if let Some(p) = path { app.scan(&p); }
         let dpi = GetDpiForWindow(hwnd) as f32;
         W.with(|x| *x.borrow_mut() = Some(Win { app, g: None, i: Input::default(), focus: 0, drag: None, hwnd, dpi, tracking: false, cur: IDC_ARROW }));
@@ -101,6 +103,7 @@ fn run(a: &[String]) -> windows::core::Result<()> {
         style(hwnd);
         tray(hwnd, NIM_ADD, None, icon);
         hotkey(hwnd);
+        busy::hook(bus.clone());
         let _ = AddClipboardFormatListener(hwnd);
         sampler::spawn(sh, move || bus.wake());
         TASKBAR.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
@@ -117,7 +120,7 @@ fn run(a: &[String]) -> windows::core::Result<()> {
 unsafe fn tray(hwnd: HWND, op: NOTIFY_ICON_MESSAGE, msg: Option<(&str, &str)>, icon: HICON) {
     let mut n = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP, uCallbackMessage: WM_TRAY, hIcon: icon, ..Default::default() };
     let put = |d: &mut [u16], s: &str| { let v: Vec<u16> = s.encode_utf16().take(d.len() - 1).collect(); d[..v.len()].copy_from_slice(&v); };
-    put(&mut n.szTip, "Nabız");
+    put(&mut n.szTip, lang::app());
     if let Some((title, s)) = msg { n.uFlags |= NIF_INFO; put(&mut n.szInfo, s); put(&mut n.szInfoTitle, title); n.dwInfoFlags = NIIF_INFO; }
     let _ = Shell_NotifyIconW(op, &n);
 }
@@ -187,7 +190,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_TIMER if wp.0 == 7 => { let _ = KillTimer(Some(h), 7); redraw(); LRESULT(0) }
             WM_TIMER if wp.0 == 9 => { shed(h); LRESULT(0) }
             WM_ERASEBKGND => LRESULT(1),
-            WM_WAKE => { let mut bal = None; let mut up = None; with(&mut |w| { w.app.on_wake(); bal = w.app.balloon.take(); up = w.app.raise.take(); }); if let Some(u) = up { raise(u); } if let Some((a, s)) = bal { balloon(h, a, &s); } if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() { redraw(); } LRESULT(0) }
+            WM_WAKE => { let mut bal = None; let (mut up, mut no) = (None, None); with(&mut |w| { w.app.on_wake(); bal = w.app.balloon.take(); up = w.app.raise.take(); no = w.app.note_raise.take(); }); if let Some(u) = up { raise(0, u); } if let Some(u) = no { raise(1, u); if !u { SetTimer(Some(h), 9, 15000, None); } } if let Some((a, s)) = bal { balloon(h, a, &s); } if !IsIconic(h).as_bool() && IsWindowVisible(h).as_bool() { redraw(); } LRESULT(0) }
             WM_SIZE => {
                 let min = wp.0 as u32 == SIZE_MINIMIZED;
                 with(&mut |w| { w.app.sh.idle.store(min, Relaxed); if min { if let Some(g) = &mut w.g { g.trim(); } } });
@@ -227,7 +230,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_CLOSE => {
                 let (mut keep, mut tell) = (false, false);
                 with(&mut |w| { let s = &mut w.app.set; keep = s.tray; if keep && !s.told { s.told = true; tell = true; s.save(); } });
-                if keep { let _ = ShowWindow(h, SW_HIDE); if tell { SetTimer(Some(h), 9, 15000, None); balloon(h, tl("Nabız arka planda sürüyor", "Nabız is still running"), tl("Geçmiş kaydı devam etsin diye saatin yanında duruyor. Tamamen kapatmak için simgeye sağ tıkla > Tamamen çık.", "It stays next to the clock to keep recording history. To quit fully, right-click the icon > Quit.")); } } else { let _ = DestroyWindow(h); }
+                if keep { let _ = ShowWindow(h, SW_HIDE); if tell { SetTimer(Some(h), 9, 15000, None); balloon(h, tl("Nabız arka planda sürüyor", "Pulse is still running"), tl("Geçmiş kaydı devam etsin diye saatin yanında duruyor. Tamamen kapatmak için simgeye sağ tıkla > Tamamen çık.", "It stays next to the clock to keep recording history. To quit fully, right-click the icon > Quit.")); } } else { let _ = DestroyWindow(h); }
                 LRESULT(0)
             }
             WM_HOTKEY if wp.0 == 3 => { actions::show_window(h.0 as isize); LRESULT(0) }
@@ -237,8 +240,8 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_SHOWWINDOW => { let on = wp.0 != 0; with(&mut |w| { w.app.sh.idle.store(!on, Relaxed); if !on { SetTimer(Some(h), 9, 3000, None); w.g = None; w.app.rec.flush(); w.app.bus.run(|_| { std::thread::sleep(std::time::Duration::from_millis(500)); mem::shrink_self(); }); } }); if on { redraw(); } def() }
             // Windows kapanırken uyuyan uygulama beklenmesin.
             WM_QUERYENDSESSION => { with(&mut |w| w.app.sleep.wake_all()); LRESULT(1) }
-            WM_ENDSESSION => { if wp.0 != 0 { with(&mut |w| { w.app.set.save(); w.app.rec.flush(); w.app.guard.release(); }); } LRESULT(0) }
-            WM_DESTROY => { with(&mut |w| { w.app.sleep.wake_all(); w.app.set.save(); w.app.rec.flush(); w.app.guard.release(); }); PostQuitMessage(0); LRESULT(0) }
+            WM_ENDSESSION => { if wp.0 != 0 { with(&mut |w| { w.app.set.save(); w.app.rec.flush(); w.app.guard.release(); w.app.nc.release(); }); } LRESULT(0) }
+            WM_DESTROY => { with(&mut |w| { w.app.sleep.wake_all(); w.app.set.save(); w.app.rec.flush(); w.app.guard.release(); w.app.nc.release(); }); PostQuitMessage(0); LRESULT(0) }
             _ if m != 0 && m == TASKBAR.load(Relaxed) => { let ic = HICON(GetClassLongPtrW(h, GCLP_HICON) as _); tray(h, NIM_ADD, None, ic); LRESULT(0) }
             _ => def(),
         }
@@ -271,8 +274,10 @@ unsafe fn shed(h: HWND) {
     // Yeni kopya kısayolları alabilsin ve son kayıtları okusun.
     for i in [1, 2, 3] { let _ = UnregisterHotKey(Some(h), i); }
     W.with(|x| if let Some(w) = x.borrow().as_ref() { w.app.set.save(); w.app.rec.flush(); });
-    let ok = std::env::current_exe().is_ok_and(|e| std::process::Command::new(e).args(["--tepsi", "--yeni"]).spawn().is_ok());
-    if ok { let _ = PostMessageW(Some(h), WM_EXIT, WPARAM(0), LPARAM(0)); } else { hotkey(h); }
+    let mut more = vec![];
+    W.with(|x| if let Some(w) = x.borrow_mut().as_mut() { w.app.nc.save(); more = w.app.nc.hand_over(); });
+    let ok = std::env::current_exe().is_ok_and(|e| std::process::Command::new(e).args(["--tepsi", "--yeni"]).args(more).spawn().is_ok());
+    if ok { W.with(|x| if let Some(w) = x.borrow_mut().as_mut() { w.app.nc.handed(); }); let _ = PostMessageW(Some(h), WM_EXIT, WPARAM(0), LPARAM(0)); } else { hotkey(h); }
 }
 unsafe fn find_close() {
     let old = FIND.with(|p| p.borrow_mut().take());
@@ -368,54 +373,73 @@ extern "system" fn findproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT 
 }
 
 struct Pop { g: Gfx, i: Input, hwnd: HWND, focus: u32, drag: Option<(u32, f32)>, cur: PCWSTR }
-thread_local! { static POP: RefCell<Option<Pop>> = const { RefCell::new(None) }; }
-unsafe fn raise(on: bool) {
-    let old = POP.with(|p| p.borrow_mut().take());
+thread_local! { static POP: RefCell<[Option<Pop>; 2]> = const { RefCell::new([None, None]) }; }
+/// k 0: donma koruması sorusu, 1: dosya kullanımda / internet sınırı.
+unsafe fn raise(k: usize, on: bool) {
+    let old = POP.with(|p| p.borrow_mut()[k].take());
     if let Some(p) = old { let _ = DestroyWindow(p.hwnd); }
     if !on { return; }
-    let Some(p) = W.with(|x| x.borrow().as_ref().and_then(|w| w.app.guard.pend.lock().unwrap().clone())) else { return };
+    let Some((h, by)) = W.with(|x| x.borrow().as_ref().and_then(|w| if k == 1 { w.app.note.as_ref().map(|n| (w.app.note_h(), if let app::Note::Lock(l) = n { l.hwnd } else { 0 })) } else {
+        w.app.guard.pend.lock().unwrap().as_ref().map(|p| (228.0 + if p.title.is_empty() { 0.0 } else { 24.0 } + if p.unsaved { 22.0 } else { 0.0 }, 0))
+    })) else { return };
     let Ok(hi) = GetModuleHandleW(None) else { return };
     let cls = w!("NabizUyari");
     RegisterClassExW(&WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(popproc), hInstance: hi.into(), lpszClassName: cls, ..Default::default() });
-    let k = GetDpiForSystem() as f32 / 96.0;
-    let (ww, hh) = ((500.0 * k) as i32, ((228.0 + if p.title.is_empty() { 0.0 } else { 24.0 } + if p.unsaved { 22.0 } else { 0.0 }) * k) as i32);
+    let s = GetDpiForSystem() as f32 / 96.0;
+    let (ww, hh) = ((500.0 * s) as i32, (h * s) as i32);
     let mut wa = RECT::default();
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as _), Default::default());
-    let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, w!("Nabız"), WS_POPUP, (wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - hh) / 2, ww, hh, None, None, Some(hi.into()), None) else { return };
+    let (mut x, mut y) = ((wa.left + wa.right - ww) / 2, (wa.top + wa.bottom - hh) / 2);
+    // Windows'un hata penceresini kapatmasın: altına, sığmazsa üstüne açılır.
+    let mut q = RECT::default();
+    if by != 0 && GetWindowRect(HWND(by as _), &mut q).is_ok() {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromWindow(HWND(by as _), MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() { wa = mi.rcWork; }
+        let room = (330.0 * s) as i32;
+        x = ((q.left + q.right - ww) / 2).clamp(wa.left, (wa.right - ww).max(wa.left));
+        y = if q.bottom + 8 + room <= wa.bottom { q.bottom + 8 } else if q.top - 8 - room >= wa.top { q.top - 8 - room } else { wa.bottom - room };
+    }
+    let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, pw(&wide(lang::app())), WS_POPUP, x, y, ww, hh, None, None, Some(hi.into()), None) else { return };
     let c = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &c as *const _ as _, 4);
     let Ok(mut g) = Gfx::new() else { let _ = DestroyWindow(h); return };
     g.motion = W.with(|x| x.borrow().as_ref().is_some_and(|w| w.app.set.motion));
-    POP.with(|x| *x.borrow_mut() = Some(Pop { g, i: Input { m: (-1.0, -1.0), ..Default::default() }, hwnd: h, focus: 0, drag: None, cur: IDC_ARROW }));
+    POP.with(|x| x.borrow_mut()[k] = Some(Pop { g, i: Input { m: (-1.0, -1.0), ..Default::default() }, hwnd: h, focus: 0, drag: None, cur: IDC_ARROW }));
     let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
 }
-fn pop_paint(h: HWND) -> bool {
+fn pop_paint(h: HWND) -> (bool, Option<f32>) {
     W.with(|x| POP.with(|y| {
-        let (Ok(mut x), Ok(mut y)) = (x.try_borrow_mut(), y.try_borrow_mut()) else { return false };
-        let (Some(w), Some(p)) = (x.as_mut(), y.as_mut()) else { return false };
-        let Some(q) = w.app.guard.pend.lock().unwrap().clone() else { return false };
+        let (Ok(mut x), Ok(mut y)) = (x.try_borrow_mut(), y.try_borrow_mut()) else { return (false, None) };
+        let Some(n) = y.iter().position(|p| p.as_ref().is_some_and(|p| p.hwnd == h)) else { return (false, None) };
+        let (Some(w), Some(p)) = (x.as_mut(), y[n].as_mut()) else { return (false, None) };
+        let q = w.app.guard.pend.lock().unwrap().clone();
+        if if n == 0 { q.is_none() } else { w.app.note.is_none() } { return (false, None); }
         let mut rc = RECT::default();
         unsafe { let _ = GetClientRect(h, &mut rc); }
         let dpi = unsafe { GetDpiForWindow(h) } as f32;
         let th = w.app.theme();
-        if p.g.begin(h, (rc.right.max(1) as u32, rc.bottom.max(1) as u32), dpi, th.panel).is_err() { p.g.trim(); return false; }
+        if p.g.begin(h, (rc.right.max(1) as u32, rc.bottom.max(1) as u32), dpi, th.panel).is_err() { p.g.trim(); return (false, None); }
         let k = dpi / 96.0;
         let mut ui = Ui { g: &mut p.g, i: &p.i, t: th, live: true, focus: &mut p.focus, hand: false, ibeam: false, tip: None, drag: &mut p.drag, clip: r(0.0, 0.0, 1e6, 1e6) };
-        w.app.guard_ui(&mut ui, r(0.0, 0.0, rc.right as f32 / k, rc.bottom as f32 / k), q);
+        let b = r(0.0, 0.0, rc.right as f32 / k, rc.bottom as f32 / k);
+        if n == 1 { w.app.note_ui(&mut ui, b); } else if let Some(q) = q { w.app.guard_ui(&mut ui, b, q); }
         p.cur = if ui.hand { IDC_HAND } else { IDC_ARROW };
         p.g.end();
         p.i.once_done();
-        p.g.moving
+        let want = if n == 1 && w.app.note.is_some() { Some(w.app.note_h()).filter(|v| (v - b.h).abs() > 1.5) } else { None };
+        (p.g.moving, want)
     }))
 }
 extern "system" fn popproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        let with = |f: &mut dyn FnMut(&mut Pop)| POP.with(|x| if let Ok(mut b) = x.try_borrow_mut() { if let Some(p) = b.as_mut() { f(p); } });
+        let with = |f: &mut dyn FnMut(&mut Pop)| POP.with(|x| if let Ok(mut b) = x.try_borrow_mut() { if let Some(p) = b.iter_mut().flatten().find(|p| p.hwnd == h) { f(p); } });
         let redraw = || { let _ = InvalidateRect(Some(h), None, false); };
         let k = GetDpiForWindow(h).max(96) as f32 / 96.0;
         let at = ((lp.0 & 0xFFFF) as i16 as f32 / k, (lp.0 >> 16 & 0xFFFF) as i16 as f32 / k);
         match m {
-            WM_PAINT => { let mv = pop_paint(h); let _ = ValidateRect(Some(h), None); SetTimer(Some(h), 1, if mv { 10 } else { 100 }, None); LRESULT(0) }
+            WM_PAINT => { let (mv, want) = pop_paint(h); let _ = ValidateRect(Some(h), None);
+                if let Some(v) = want { let _ = SetWindowPos(h, None, 0, 0, (500.0 * k) as i32, (v * k) as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); redraw(); }
+                SetTimer(Some(h), 1, if mv { 10 } else { 100 }, None); LRESULT(0) }
             WM_TIMER => { redraw(); LRESULT(0) }
             WM_ERASEBKGND => LRESULT(1),
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -452,18 +476,6 @@ pub fn clip_set(s: &str) {
         let _ = CloseClipboard();
     }
 }
-pub fn pick_path(folder: bool) -> Option<String> {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let o = d.GetOptions().ok()?;
-        d.SetOptions(o | if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST }).ok()?;
-        d.Show(FindWindowW(CLASS, None).ok()).ok()?;
-        let p: PWSTR = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let s = nt::from_pw(p); CoTaskMemFree(Some(p.0 as _));
-        Some(s)
-    }
-}
 pub fn desktop() -> std::path::PathBuf {
     unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok().map(|p| { let s = nt::from_pw(p); CoTaskMemFree(Some(p.0 as _)); s.into() }).unwrap_or_default() }
 }
@@ -483,7 +495,7 @@ pub fn restart_admin(bus: &Bus) {
 /// Saatin yanındaki simgenin sağ tık menüsü.
 unsafe fn tray_menu(h: HWND) {
     let Ok(m) = CreatePopupMenu() else { return };
-    let _ = AppendMenuW(m, MF_STRING, 1, pw(&wide(tl("Nabız'ı aç", "Open Nabız"))));
+    let _ = AppendMenuW(m, MF_STRING, 1, pw(&wide(tl("Nabız'ı aç", "Open Pulse"))));
     let _ = AppendMenuW(m, MF_STRING, 2, pw(&wide(tl("Arka planın RAM'ini boşalt", "Free background RAM"))));
     let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(m, MF_STRING, 3, pw(&wide(tl("Tamamen çık", "Quit"))));

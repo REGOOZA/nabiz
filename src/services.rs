@@ -183,7 +183,7 @@ pub fn menu_set(on: bool) -> windows::core::Result<()> {
                 let d = wide(val);
                 RegSetKeyValueW(HKEY_CURRENT_USER, pw(&wide(path)), name, REG_SZ.0, Some(d.as_ptr() as _), d.len() as u32 * 2).ok()
             };
-            set(p, PCWSTR::null(), tl("Nabız: Bunu kim kullanıyor?", "Nabız: Who is using this?"))?;
+            set(p, PCWSTR::null(), tl("Nabız: Bunu kim kullanıyor?", "Pulse: Who is using this?"))?;
             set(p, w!("Icon"), &exe)?;
             // Sürücü yolu "E:\" ters bölüyle bittiği için tırnağı bozmasın diye sona nokta eklenir.
             set(&format!("{p}\\command"), PCWSTR::null(), &format!("\"{exe}\" --kilit \"%1\\.\""))?;

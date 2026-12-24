@@ -2,7 +2,9 @@
 use crate::lang::tl;
 use crate::actions::{self, Detail, KillFail, Plan};
 use crate::gfx::*;
+use crate::busy::{self, Holder, LockNote};
 use crate::locks::{self, LockScan, OpenFile};
+use crate::netcap::NetCap;
 use crate::guard::Guard;
 use crate::history::{self, Day, Rec};
 use crate::mem::{self, Leaks};
@@ -19,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const WM_WAKE: u32 = 0x8001;
 pub enum Msg { Slept, Disk(Option<Arc<crate::disk::Scan>>), Dups(Option<Arc<Vec<crate::disk::Dup>>>), Erased(Vec<String>, usize, u64, Option<String>), Mode(usize, Vec<String>, Vec<String>, u64),
-    Plan(u32, Plan), Closed(u32, Vec<Key>, Vec<Win>), Killed(u32, Vec<KillFail>), Detail(Detail), Icon(Arc<str>, Option<Icon>), Locks(LockScan),
-    Svcs(Vec<Svc>), Starts(Vec<Startup>), Conns(Vec<Conn>), Hist(Vec<(i64, Day)>), Toast(String, bool), SvcAsk(String, String, &'static str, Vec<String>), Path(String), Files(String, Vec<OpenFile>, bool), Affinity(Vec<Key>, String, usize, usize), Guard(Option<String>),
+    Plan(u32, Plan), Closed(u32, Vec<Key>, Vec<Win>), Killed(u32, Vec<KillFail>), Detail(Detail), Icon(Arc<str>, Option<Icon>), Locks(isize, LockScan, Vec<Holder>), Held(isize, String), HeldGone(isize), Usage(Option<crate::usage::Usage>), HeldSt(String, u8),
+    Svcs(Vec<Svc>), Starts(Vec<Startup>), Conns(Vec<Conn>), Hist(Vec<(i64, Day)>), Toast(String, bool), SvcAsk(String, String, &'static str, Vec<String>), Files(String, Vec<OpenFile>, bool), Affinity(Vec<Key>, String, usize, usize), Guard(Option<String>),
 }
 #[derive(Clone)]
 pub struct Bus { pub q: Arc<Mutex<Vec<Msg>>>, pub hwnd: isize }
@@ -47,6 +49,15 @@ pub struct EndDlg { pub id: u32, pub title: String, pub plan: Option<Plan>, pub 
 impl EndDlg {
     pub fn ids(&self) -> Vec<Key> { let Some(p) = &self.plan else { return vec![] }; let mut v: Vec<Key> = p.targets.iter().map(|x| x.0).collect(); if self.kids { v.extend(p.children.iter().map(|x| x.0)); } v }
 }
+/// Ana pencereden bağımsız küçük pencere.
+pub enum Note { Lock(LockNote), Net(crate::netcap::Limit, bool) }
+/// Ağ sayfasındaki uygulama satırı.
+#[derive(Clone)]
+pub struct NetRow { pub exe: String, pub name: String, pub path: std::sync::Arc<str>, pub keys: Vec<Key>, pub speed: u64, pub month: u64 }
+#[derive(Default)]
+pub struct NetTab { pub rows: Vec<NetRow>, pub order: Vec<String>, pub by: Option<(usize, bool)>, pub sel: Option<String>, pub gb: Text, pub up: Text, pub only: bool, pub ports: usize,
+    /// exe -> (ad, yol), çalışmayan uygulamalar için
+    pub names: HashMap<String, (String, Arc<str>)>, pub asked: Option<Instant>, pub busy: bool, /** Yazılan sınır, el durunca uygulanır */ pub pend: Option<(crate::netcap::Limit, Instant)> }
 pub enum Modal { End(EndDlg), Sleep(Vec<crate::modes::Item>, f32), DiskDel(Vec<(String, u64)>), Modes(usize, Vec<crate::modes::Item>, f32), Shell(&'static str, &'static str, bool), Affinity(Vec<Key>, String, usize, usize), Svc(String, String, &'static str, Vec<String>), Files(String, Option<Vec<OpenFile>>, bool, f32) }
 #[derive(Clone, PartialEq)]
 pub enum Act { End, Suspend(bool), Prio(usize), Eco(bool), Affinity, Trim, Cap(Option<u32>), Exempt(bool), Reveal, Copy, Web, Restart, Files, Sub(&'static str), Show, None }
@@ -86,8 +97,8 @@ pub struct App {
     pub set: Settings, pub bus: Bus, pub sh: Arc<Shared>, pub snap: Option<Arc<Snapshot>>, pub hist: Hist, pub page: u8, pub search: Text, pub cat: usize,
     pub sort: (Col, bool), pub sorts: [(usize, bool); 10], pub scroll: [f32; 10], pub rows: Vec<Row>, pub dirty: bool, pub open: HashSet<String>,
     pub sel: HashSet<Key>, pub sel_group: Option<String>, pub cursor: usize, pub detail: Option<Detail>, pub detail_at: Instant, pub icons: HashMap<Arc<str>, Option<Arc<Icon>>>, pub icon_q: mpsc::Sender<Arc<str>>,
-    pub modal: Option<Modal>, pub menu: Option<Menu>, pub toasts: Vec<Toast>, pub svcs: Option<Arc<Vec<Svc>>>, pub starts: Option<Arc<Vec<Startup>>>, pub conns: Option<Arc<Vec<Conn>>>, pub conn_view: usize,
-    pub lock_t: Text, pub lock: Option<LockScan>, pub lock_busy: bool, pub leaks: Leaks, pub capped: HashSet<Key>, pub alarm_at: Option<Instant>, pub balloon: Option<(&'static str, String)>, pub raise: Option<bool>, pub answered: bool, pub guard: Arc<Guard>, pub pies: [f32; 3], pub admin: bool,
+    pub nt: NetTab, pub net_at: Option<Instant>, pub modal: Option<Modal>, pub menu: Option<Menu>, pub toasts: Vec<Toast>, pub svcs: Option<Arc<Vec<Svc>>>, pub starts: Option<Arc<Vec<Startup>>>, pub conns: Option<Arc<Vec<Conn>>>, pub conn_view: usize,
+    pub note: Option<Note>, pub note_raise: Option<bool>, pub nc: NetCap, pub leaks: Leaks, pub capped: HashSet<Key>, pub alarm_at: Option<Instant>, pub balloon: Option<(&'static str, String)>, pub raise: Option<bool>, pub answered: bool, pub guard: Arc<Guard>, pub pies: [f32; 3], pub lead: usize, pub admin: bool,
     pub perf: String, pub next_id: u32, pub polled: Instant, pub polling: bool, pub top_changed: bool, pub menu_on: bool, pub mode_busy: bool, pub disk: crate::disk::View, pub sleep: Arc<crate::sleep::Sleep>, pub want_find: bool, pub want_clip: bool, pub hot_changed: bool, pub reopen: Option<String>, pub ended: (String, u64), pub ensure: bool,
     pub rec: Arc<Rec>, pub days: Option<Arc<Vec<(i64, Day)>>>, pub day: i64, pub range: usize, pub auto_on: bool,
 }
@@ -100,15 +111,20 @@ impl App {
         let sleep = crate::sleep::Sleep::start(crate::sleep::Opts { on: set.sleep, mins: set.sleep_min, apps: set.sleeps.clone() }, sh.clone(), bus.clone());
         let guard = Guard::start(set.guard, set.exempt.clone(), bus.clone());
         App {
-            order: Default::default(), guard, raise: None, answered: false, pies: [0.0; 3], page: set.page, bus, sh, snap: None, hist: Hist::default(), search: Text::default(), cat: 0, sort: (Col::Cpu, true), sorts: { let mut s = [(0, false); 10]; s[8] = (2, true); s }, scroll: [0.0; 10], rows: vec![], dirty: true,
+            order: Default::default(), guard, raise: None, answered: false, pies: [0.0; 3], lead: 0, page: set.page, bus, sh, snap: None, hist: Hist::default(), search: Text::default(), cat: 0, sort: (Col::Cpu, true), sorts: { let mut s = [(0, false); 10]; s[8] = (2, true); s[5] = (2, true); s }, scroll: [0.0; 10], rows: vec![], dirty: true,
             open: HashSet::new(), sel: HashSet::new(), sel_group: None, cursor: 0, detail: None, detail_at: Instant::now(), icons: HashMap::new(), icon_q: tx, modal: None, menu: None, toasts: vec![],
-            svcs: None, starts: None, conns: None, conn_view: 0, lock_t: Text::default(), lock: None, lock_busy: false, leaks: Leaks::new(), capped: HashSet::new(), alarm_at: None, balloon: None, admin: is_elevated(),
+            svcs: None, starts: None, conns: None, conn_view: 0, nt: NetTab::default(), net_at: None, note: None, note_raise: None, nc: NetCap::default(), leaks: Leaks::new(), capped: HashSet::new(), alarm_at: None, balloon: None, admin: is_elevated(),
             perf: "cpu".into(), next_id: 1, polled: Instant::now() - Duration::from_secs(60), polling: false, top_changed: false, menu_on: services::menu_installed(), mode_busy: false, disk: Default::default(), sleep, want_find: false, want_clip: false, hot_changed: false, reopen: None, ended: Default::default(), ensure: false, rec: Rec::start(), days: None, day: history::today(), range: 0, auto_on: services::autostart_on(), set,
         }
     }
     pub fn theme(&self) -> Theme { if self.set.light { LIGHT } else { DARK } }
     pub fn toast(&mut self, s: impl Into<String>, ok: bool) { self.toasts.push(Toast { s: s.into(), ok, t: Instant::now(), reopen: None }); if self.toasts.len() > 3 { self.toasts.remove(0); } }
-    pub fn go(&mut self, p: u8) { if self.page != p { self.page = p; self.set.page = p; self.search.set(""); self.dirty = true; self.polled = Instant::now() - Duration::from_secs(60); self.set.save(); } }
+    pub fn go(&mut self, p: u8) { if self.page != p { self.page = p; self.set.page = p; self.search.set(""); self.dirty = true; self.polled = Instant::now() - Duration::from_secs(60); self.set.save(); if p == 5 { self.net_view(0); } } }
+    /// Ağ sayfasının sekmesi: 0 uygulamalar ve sınırlar, 1 portlar ve bağlantılar.
+    pub fn net_view(&mut self, i: usize) {
+        self.conn_view = i; self.scroll[5] = 0.0; self.sorts[5] = if i == 0 { (2, true) } else { (0, false) }; self.nt.sel = None; self.nt.by = None;
+        self.net_rows(); self.refresh();
+    }
 
     pub fn on_wake(&mut self) {
         let new = self.sh.snap.lock().unwrap().clone();
@@ -139,6 +155,8 @@ impl App {
         }
         self.leaks.feed(n.procs.iter().map(|p| (p.key(), p.commit)));
         self.apply_caps(&n);
+        if self.nt.pend.as_ref().is_some_and(|p| p.1.elapsed().as_millis() > 900) { self.net_apply(); }
+        self.net_tick(&n, false);
         let used = y.mem_used() * 100 / y.mem_total.max(1);
         if self.set.alarm > 0 && used >= self.set.alarm as u64 && self.alarm_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.alarm_at = Some(Instant::now());
@@ -147,6 +165,7 @@ impl App {
             self.balloon = Some((tl("RAM dolmak üzere", "RAM is almost full"), s.clone())); self.toast(s, false);
         }
         self.snap = Some(n);
+        self.net_rows();
         self.dirty = true;
         self.want_detail(false);
     }
@@ -161,7 +180,7 @@ impl App {
 
     /// Açık sayfanın verisini arka planda tazeler.
     fn poll(&mut self) {
-        let every = match self.page { 4 => 3000, 5 => 2000, 3 => 10000, 8 => 30000, _ => return };
+        let every = match self.page { 4 => 3000, 5 if self.conn_view == 1 || self.nt.sel.is_some() => 2000, 3 => 10000, 8 => 30000, _ => return };
         if self.polling || self.polled.elapsed() < Duration::from_millis(every) || self.sh.idle.load(Relaxed) { return; }
         self.polling = true; self.polled = Instant::now();
         let p = self.page; let rec = self.rec.clone();
@@ -193,14 +212,29 @@ impl App {
             }
             Msg::Detail(d) => if self.sel.contains(&d.key) { self.detail = Some(d) },
             Msg::Icon(p, i) => { self.icons.insert(p, i.map(Arc::new)); }
-            Msg::Locks(l) => { self.lock = Some(l); self.lock_busy = false; }
+            Msg::Held(w, n) => self.lock_note(w, n, String::new()),
+            Msg::Locks(w, l, u) => if let Some(Note::Lock(k)) = &mut self.note { if k.hwnd == w && k.busy {
+                k.busy = false; k.path = l.path; k.part = l.partial; k.error = l.error;
+                k.closed = k.closed && u.is_empty(); k.users = u;
+            } },
+            Msg::HeldGone(w) => if matches!(&self.note, Some(Note::Lock(k)) if k.hwnd == w && w != 0) { self.note_close(); },
+            Msg::Usage(u) => { self.nt.busy = false; if let Some(u) = u { self.learn(u); } }
+            Msg::HeldSt(n, st) => {
+                let mut again = None;
+                if let Some(Note::Lock(k)) = &mut self.note {
+                    if st != 0 { if let Some(u) = k.users.iter_mut().find(|u| u.name == n) { u.st = st; } }
+                    else { k.users.retain(|u| u.name != n); if k.users.is_empty() { k.closed = true; k.busy = true; again = Some((k.hwnd, k.path.clone())); } }
+                }
+                // Kapandıktan sonra gerçekten boşaldı mı diye bir kez daha bakılır.
+                if let Some((w, p)) = again { self.bus.run(move |b| { std::thread::sleep(Duration::from_millis(300)); let l = locks::who_uses(&p); let u = busy::holders(&l); b.send(Msg::Locks(w, l, u)); }); }
+                self.refresh();
+            }
             Msg::Svcs(s) => { self.svcs = Some(Arc::new(s)); self.polling = false; }
             Msg::Starts(s) => { self.starts = Some(Arc::new(s)); self.polling = false; }
             Msg::Conns(s) => { self.conns = Some(Arc::new(s)); self.polling = false; }
             Msg::Hist(d) => { self.days = Some(Arc::new(d)); self.polling = false; }
             Msg::Toast(s, ok) => self.toast(s, ok),
             Msg::SvcAsk(n, d, op, l) => self.modal = Some(Modal::Svc(n, d, op, l)),
-            Msg::Path(p) => self.scan(&p),
             Msg::Files(t, f, part) => if let Some(Modal::Files(t2, v, p2, _)) = &mut self.modal { if *t2 == t { *v = Some(f); *p2 = part; } },
             Msg::Guard(None) => {
                 self.raise = Some(true);
@@ -233,12 +267,11 @@ impl App {
         self.toast(s, true);
         if let Some(t) = self.toasts.last_mut() { t.reopen = self.reopen.take(); }
         self.refresh();
-        if self.page == 6 { let p = self.lock_t.s.clone(); if !p.is_empty() { self.scan(&p); } }
     }
 
     // ---- işlemler ----
     /// Yarım kalacak bir iş yok mu? Disk taramasının sonucu da 10 dakika tutulur.
-    pub fn calm(&self) -> bool { !self.mode_busy && !self.disk.busy && self.disk.prog.is_none() && (self.disk.scan.is_none() || self.disk.done.is_none_or(|d| d.elapsed().as_secs() > 600)) && self.modal.is_none() && self.sleep.down.lock().unwrap().is_empty() && self.guard.pend.lock().unwrap().is_none() }
+    pub fn calm(&self) -> bool { !self.mode_busy && !self.disk.busy && self.disk.prog.is_none() && (self.disk.scan.is_none() || self.disk.done.is_none_or(|d| d.elapsed().as_secs() > 600)) && self.modal.is_none() && self.note.is_none() && self.sleep.down.lock().unwrap().is_empty() && self.guard.pend.lock().unwrap().is_none() }
     pub fn open_sleep(&mut self) { if let Some(s) = &self.snap { let l = self.set.sleeps.clone(); let v = crate::modes::items(s, &[l]); self.modal = Some(Modal::Sleep(v, 0.0)); } }
     pub fn sleep_set(&mut self) { self.set.save(); *self.sleep.opts.lock().unwrap() = crate::sleep::Opts { on: self.set.sleep, mins: self.set.sleep_min, apps: self.set.sleeps.clone() }; if !self.set.sleep { self.sleep.wake_all(); } }
     pub fn open_modes(&mut self) { if let Some(s) = &self.snap { let i = self.set.mode_on.as_ref().map_or(0, |m| m.0); self.modal = Some(Modal::Modes(i, crate::modes::items(s, &self.set.modes), 0.0)); } }
@@ -356,10 +389,80 @@ impl App {
         let p = p.trim().trim_matches('"');
         let p = p.strip_suffix("\\.").map(|x| if x.ends_with(':') { format!("{x}\\") } else { x.trim_end_matches('\\').to_string() }).unwrap_or(p.to_string());
         if p.is_empty() { return; }
-        self.go(6); self.lock_t.set(&p); self.lock_busy = true; self.lock = None;
-        self.bus.run(move |b| b.send(Msg::Locks(locks::who_uses(&p))));
+        let n = p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(&p).to_string();
+        self.lock_note(0, n, p.clone());
+        self.bus.run(move |b| { let l = locks::who_uses(&p); let u = busy::holders(&l); b.send(Msg::Locks(0, l, u)); });
     }
-    pub fn pick(&self, folder: bool) { self.bus.run(move |b| if let Some(p) = crate::pick_path(folder) { b.send(Msg::Path(p)); }); }
+    fn lock_note(&mut self, hwnd: isize, name: String, path: String) {
+        self.note = Some(Note::Lock(LockNote { hwnd, name, path, busy: true, part: false, error: None, users: vec![], closed: false }));
+        self.note_raise = Some(true); self.bus.wake();
+    }
+    pub fn note_close(&mut self) { self.note = None; self.note_raise = Some(false); self.bus.wake(); }
+    /// Dosyayı tutan programı kapatır; st 0 ise kibarca, 2 ise zorla, 3 ise yönetici olarak.
+    pub fn release_file(&mut self, h: Holder) {
+        self.sleep.wake_keys(&h.keys);
+        if let Some(Note::Lock(k)) = &mut self.note { if let Some(u) = k.users.iter_mut().find(|u| u.name == h.name) { u.st = 1; } }
+        self.bus.run(move |b| { let st = busy::close(&h, h.st == 2, h.st == 3); b.send(Msg::HeldSt(h.name, st)); });
+    }
+
+    // ---- internet sınırı ----
+    pub fn net_rows(&mut self) {
+        if self.page != 5 { return; }
+        let Some(s) = &self.snap else { return };
+        let sp: HashMap<Key, u64> = s.procs.iter().filter_map(|p| Some((p.key(), p.net?.0))).collect();
+        let mut v: Vec<NetRow> = crate::modes::all(s).into_iter().map(|i| NetRow { speed: i.keys.iter().filter_map(|k| sp.get(k)).sum(), month: self.nc.month(&i.exe), exe: i.exe, name: i.name, path: i.path.to_string().into(), keys: i.keys }).collect();
+        // Kapalı olanlar: sınırı olan ya da son 30 günde internet kullanmış uygulamalar.
+        for l in &self.set.nets { if !v.iter().any(|i| i.exe == l.exe) { v.push(NetRow { exe: l.exe.clone(), name: l.name.clone(), path: self.nt.names.get(&l.exe).map_or("".into(), |n| n.1.clone()), keys: vec![], speed: 0, month: self.nc.month(&l.exe) }); } }
+        for e in self.nc.known() { if !v.iter().any(|i| i.exe == e) {
+            let (n, p) = if e.is_empty() { (tl("Windows ve sistem", "Windows and system").to_string(), "".into()) } else { self.nt.names.get(&e).cloned().unwrap_or((e.clone(), "".into())) };
+            v.push(NetRow { month: self.nc.month(&e), exe: e, name: n, path: p, keys: vec![], speed: 0 });
+        } }
+        self.nt.rows = v;
+    }
+    /// Windows'un kaydındaki yolları listedeki uygulamalara dağıtır.
+    fn learn(&mut self, u: crate::usage::Usage) {
+        let Some(s) = &self.snap else { return };
+        let paths: HashMap<Key, &Arc<str>> = s.procs.iter().map(|p| (p.key(), &p.path)).collect();
+        let mut own: HashMap<String, String> = HashMap::new();
+        for i in crate::modes::all(s) { for k in &i.keys { if let Some(p) = paths.get(k) { own.insert(crate::usage::id_of(p), i.exe.clone()); } } }
+        let mut names = HashMap::new();
+        let mut fold = |m: HashMap<String, u64>| { let mut o: HashMap<String, u64> = HashMap::new(); for (id, b) in m {
+            let e = match own.get(&id) { Some(e) => e.clone(), None if crate::usage::system(&id) => String::new(), None => {
+                let e = util::base(&id).to_string();
+                let n = u.names.get(&id).cloned().unwrap_or_else(|| id.rsplit_once('_').map_or(id.as_str(), |x| x.0).to_string());
+                names.entry(e.clone()).or_insert((n, if id.contains('\\') { Arc::from(id.as_str()) } else { Arc::from("") })); e } };
+            *o.entry(e).or_default() += b; } o };
+        let (a, b) = (fold(u.today), fold(u.before));
+        self.nc.learn(a, b); self.nt.names = names; self.net_rows();
+    }
+    pub fn net_set(&mut self, exe: &str, name: &str, mb: u32, up: u32, cut: bool) {
+        let old = self.set.nets.iter().position(|l| l.exe == exe);
+        match (old, mb == 0 && up == 0 && !cut) {
+            (Some(i), true) => { self.set.nets.remove(i); }
+            (Some(i), false) => { let l = &mut self.set.nets[i]; if (l.mb, l.up, l.cut) == (mb, up, cut) { return; } l.mb = mb; l.up = up; l.cut = cut; }
+            (None, true) => return,
+            (None, false) => self.set.nets.push(crate::netcap::Limit { exe: exe.into(), name: name.into(), mb, up, cut }),
+        }
+        self.set.save();
+        if let Some(s) = self.snap.clone() { self.net_tick(&s, true); }
+    }
+    pub fn net_apply(&mut self) { if let Some((l, _)) = self.nt.pend.take() { self.net_set(&l.exe, &l.name, l.mb, l.up, l.cut); } }
+    pub fn net_tick(&mut self, n: &Snapshot, now: bool) {
+        // Sınır yoksa ve sayfa açık değilse kullanımı 10 saniyede bir saymak yeter.
+        if !now && self.set.nets.is_empty() && (self.page != 5 || self.sh.idle.load(Relaxed)) && self.net_at.is_some_and(|t| t.elapsed().as_secs() < 10) { return; }
+        self.net_at = Some(Instant::now());
+        let apps = crate::modes::all(n);
+        let count: HashMap<Key, u64> = n.procs.iter().filter_map(|p| Some((p.key(), p.net?.1))).collect();
+        if self.page == 5 && !self.sh.idle.load(Relaxed) && !self.nt.busy && self.nt.asked.is_none_or(|t| t.elapsed().as_secs() > 60) {
+            self.nt.busy = true; self.nt.asked = Some(Instant::now());
+            self.bus.run(|b| b.send(Msg::Usage(crate::usage::read())));
+        }
+        for l in self.nc.tick(&self.set.nets, &apps, &count) {
+            let late = apps.iter().any(|a| a.exe == l.exe && self.nc.late(&a.keys));
+            if self.note.is_none() { self.note = Some(Note::Net(l, late)); self.note_raise = Some(true); self.bus.wake(); }
+            else { self.balloon = Some((tl("İnternet sınırı doldu", "Internet limit reached"), lf!("{} bugünkü sınırına ulaştı, interneti kesildi.", "{} reached today's limit; its internet is cut.", l.name))); }
+        }
+    }
     pub fn reopen_path(&self, p: String) { let adm = self.admin; self.bus.run(move |b| { let ok = if adm { actions::shell("open", "explorer.exe", &format!("\"{p}\"")) } else { actions::shell("open", &p, "") }; if !ok { b.toast(tl("Yeniden açılamadı.", "Could not reopen it."), false); } }); }
 
     pub fn want_detail(&mut self, now: bool) {
@@ -376,7 +479,7 @@ impl App {
         let Some(p) = s.procs.iter().find(|p| self.sel.contains(&p.key())).cloned() else { return };
         let exe = p.name.to_lowercase();
         if matches!(a, Act::Suspend(true) | Act::Prio(_) | Act::Eco(true) | Act::Affinity) && s.procs.iter().any(|p| ids.contains(&p.key()) && (actions::is_vital(p.pid, &p.name) || p.pid == std::process::id())) {
-            self.toast(tl("Bu süreç Windows için hayati (ya da Nabız'ın kendisi), bu işlem yapılmaz.", "This process is vital to Windows (or is Nabız itself), so this is not allowed."), false); return;
+            self.toast(tl("Bu süreç Windows için hayati (ya da Nabız'ın kendisi), bu işlem yapılmaz.", "This process is vital to Windows (or is Pulse itself), so this is not allowed."), false); return;
         }
         let done = |b: &Bus, r: Result<(), String>, ok: String| match r { Ok(()) => b.toast(ok, true), Err(e) => b.toast(lf!("Bu işlem yapılamadı: {e}", "That did not work: {e}"), false) };
         match a {

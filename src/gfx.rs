@@ -336,6 +336,8 @@ impl Ui<'_> {
     }
     pub fn bw(&mut self, icon: &str, label: &str) -> f32 { self.g.width(label, St::Bold) + if icon.is_empty() { 28.0 } else { 50.0 } }
     /// Sağdan sola dizilen düğme.
+    /// Soldan sağa dizilen düğme.
+    pub fn lbutton(&mut self, row: &mut R, icon: &str, label: &str, k: Kind) -> bool { let w = self.bw(icon, label); let b = row.left(w); row.left(8.0); self.button(b, icon, label, k) }
     pub fn rbutton(&mut self, row: &mut R, icon: &str, label: &str, k: Kind) -> bool {
         let w = if label.is_empty() { 34.0 } else { self.bw(icon, label) };
         let b = row.right(w); row.w -= 8.0;
@@ -348,7 +350,7 @@ impl Ui<'_> {
         self.g.rrect(bx, 7.0, self.t.panel, 1.0);
         let mut q = bx.inset(3.0);
         let mut out = None;
-        let id = pid(r(bx.x, 0.0, items.len() as f32, 0.0), 2);
+        let id = aid(("secenek", items, bx.x as i32));
         let sx = q.x + ws[..sel.min(ws.len())].iter().sum::<f32>();
         let (px, pw) = (self.g.ease(id, sx, 65.0, None, 0.4), self.g.ease(id ^ 1, ws.get(sel).copied().unwrap_or(0.0), 65.0, None, 0.4));
         self.g.rrect(r(px, q.y, pw, q.h), 5.0, self.t.raise, 1.0);

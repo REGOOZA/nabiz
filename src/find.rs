@@ -161,7 +161,7 @@ impl App {
         v.extend(a.into_iter().take(6).map(|(_, _, a)| Hit { title: a.name.clone(), sub: tl("Uygulama", "App").into(), glyph: "\u{E737}", icon: a.path.clone(), act: Act::Open(a.path.to_string()) }));
         for (n, sub, g, act) in [
             ("CMD", tl("Komut penceresi", "Command window"), "\u{E756}", Act::Term("cmd.exe")), ("PowerShell", tl("Komut penceresi", "Command window"), "\u{E756}", Act::Term("WindowsPowerShell\\v1.0\\powershell.exe")),
-            (tl("Çalışma modları", "Work modes"), "Nabız", "\u{E945}", Act::Modes), (tl("Windows Ayarları", "Windows Settings"), "Windows", "\u{E713}", Act::WinSet), ("Nabız", tl("Görev yöneticisi", "Task manager"), "\u{E9D9}", Act::Me)] {
+            (tl("Çalışma modları", "Work modes"), crate::lang::app(), "\u{E945}", Act::Modes), (tl("Windows Ayarları", "Windows Settings"), "Windows", "\u{E713}", Act::WinSet), (crate::lang::app(), tl("Görev yöneticisi", "Task manager"), "\u{E9D9}", Act::Me)] {
             if rank(&fold(n), q).is_some_and(|k| k < 2) && !v.iter().any(|h| h.title == n) { v.push(Hit { title: n.into(), sub: sub.into(), glyph: g, icon: "".into(), act }); }
         }
         v.extend(sh.files.iter().map(|(_, p, dir)| { let (d, n) = p.rsplit_once('\\').unwrap_or(("", p)); Hit { title: n.into(), sub: d.into(), glyph: if *dir { "\u{E8B7}" } else { "\u{E7C3}" }, icon: "".into(), act: if *dir { Act::Folder(p.clone()) } else { Act::Open(p.clone()) } } }));

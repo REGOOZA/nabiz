@@ -14,9 +14,16 @@ BEGIN
    VALUE "FileVersion", "1.0.0"
    VALUE "OriginalFilename", "nabiz.exe"
   END
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "Pulse"
+   VALUE "ProductName", "Pulse Task Manager"
+   VALUE "FileVersion", "1.0.0"
+   VALUE "OriginalFilename", "nabiz.exe"
+  END
  END
  BLOCK "VarFileInfo"
  BEGIN
-  VALUE "Translation", 0x41F, 1200
+  VALUE "Translation", 0x41F, 1200, 0x409, 1200
  END
 END

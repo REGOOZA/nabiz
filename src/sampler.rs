@@ -59,8 +59,10 @@ impl Shared {
     }
 }
 
-struct Prev { cpu: i64, io: i64, net: Option<u64> }
+/** net: ham sayaç, sum: düzeltilmiş toplam */
+struct Prev { cpu: i64, io: i64, net: Option<u64>, sum: u64 }
 /// Windows'un süreç başına tuttuğu ağ sayacı (ProcessEnergyValues içindeki NetworkTxRxBytes).
+/// Birleştirilen paketleri eksik sayar (hızlı indirmede üçte birine kadar); `sample` ağ kartının trafiğiyle düzeltir.
 pub fn net_bytes(pid: u32) -> Option<u64> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
     let (mut b, mut n) = ([0u64; 34], 0u32);
@@ -70,7 +72,8 @@ pub fn net_bytes(pid: u32) -> Option<u64> {
 struct Stat { path: Arc<str>, desc: Option<Arc<str>>, user: Arc<str> }
 
 pub struct Sampler {
-    net_at: Instant,
+    /// Ağ kartı ve süreç sayaçlarının son saniyelerdeki toplamları.
+    ratio: (f64, f64),
     buf: Vec<u64>, prev: HashMap<Key, Prev>, stat: HashMap<Key, Stat>, descs: Arc<Mutex<HashMap<Arc<str>, Arc<str>>>>, ask: std::sync::mpsc::Sender<Arc<str>>, asked: HashSet<Arc<str>>,
     users: HashMap<Vec<u8>, Arc<str>>, devs: Vec<(String, String)>, last: Instant, cores: Vec<[i64; 2]>,
     nets: HashMap<u64, (u64, u64)>, win: String,
@@ -166,7 +169,7 @@ impl Sampler {
         });
         Sampler {
             buf: vec![], prev: HashMap::new(), stat: HashMap::new(), descs, ask, asked: HashSet::new(), users: HashMap::new(),
-            devs: device_map(), last: Instant::now(), net_at: Instant::now(), cores: vec![], nets: HashMap::new(),
+            devs: device_map(), last: Instant::now(), ratio: (0.0, 0.0), cores: vec![], nets: HashMap::new(),
             win: std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()).to_lowercase() + "\\",
         }
     }
@@ -216,9 +219,6 @@ impl Sampler {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64().max(0.001);
         self.last = now;
-        let see = !sh.idle.load(Relaxed);
-        let ndt = now.duration_since(self.net_at).as_secs_f64().max(0.001);
-        if see { self.net_at = now; }
         let pdh = sh.pdh.lock().unwrap().clone();
         let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).max(self.cores.len()) as f64;
 
@@ -242,15 +242,15 @@ impl Sampler {
                 let cpu = p.user + p.kernel;
                 let io = p.rb + p.wb;
                 let (mut c, mut i) = (0.0, 0);
-                // Pencere gizliyken kimse bakmıyor; sayaç toplam tuttuğu için bir şey kaçmaz.
-                let total = if see { net_bytes(pid) } else { self.prev.get(&key).and_then(|q| q.net) };
+                let total = net_bytes(pid);
+                let mut sum = total.unwrap_or(0);
                 let mut speed = 0;
                 if let Some(q) = self.prev.get(&key) {
                     c = ((cpu - q.cpu) as f64 / 1e7 / dt / ncpu * 100.0).clamp(0.0, 100.0) as f32;
                     i = ((io - q.io).max(0) as f64 / dt) as u64;
-                    if let (Some(a), Some(b)) = (q.net, total) { speed = (b.saturating_sub(a) as f64 / ndt) as u64; }
+                    if let (Some(a), Some(b)) = (q.net, total) { speed = b.saturating_sub(a); sum = q.sum; }
                 }
-                self.prev.insert(key, Prev { cpu, io, net: total });
+                self.prev.insert(key, Prev { cpu, io, net: total, sum });
                 let mut name = unsafe { p.name.get() };
                 if name.is_empty() { name = "System".into(); }
                 if !self.stat.contains_key(&key) {
@@ -276,7 +276,7 @@ impl Sampler {
                 procs.push(Proc {
                     pid, ppid: p.ppid as u32, ctime: p.create, desc: st.desc.clone().unwrap_or_else(|| name.clone()), name,
                     path: st.path.clone(), user: st.user.clone(), title: title.into(), cpu: c, gpu: pdh.gpu.get(&pid).copied().unwrap_or(0.0),
-                    mem, commit: p.private as u64, io: i, net: total.map(|x| (speed, x)), threads: p.nthreads, handles: p.handles, suspended, hung: hung && !suspended, cat,
+                    mem, commit: p.private as u64, io: i, net: total.map(|_| (speed, sum)), threads: p.nthreads, handles: p.handles, suspended, hung: hung && !suspended, cat,
                 });
             }
             if p.next == 0 { break; }
@@ -299,6 +299,11 @@ impl Sampler {
             sys.uptime = GetTickCount64() / 1000;
         }
         self.net(&mut sys, dt);
+        let card = sys.nets.iter().map(|n| n.rx + n.tx).sum::<u64>() as f64 * dt;
+        let seen = procs.iter().filter_map(|p| p.net).map(|n| n.0).sum::<u64>() as f64;
+        self.ratio = (self.ratio.0 * 0.7 + card, self.ratio.1 * 0.7 + seen);
+        let k = fix(self.ratio);
+        for p in &mut procs { if let Some((d, s)) = &mut p.net { let add = (*d as f64 * k) as u64; *s += add; *d = (add as f64 / dt) as u64; if let Some(q) = self.prev.get_mut(&(p.pid, p.ctime)) { q.sum = *s; } } }
         sys.disks = pdh.disks; sys.gpu_mem = pdh.gpu_mem; sys.gpu_shared = pdh.gpu_shared; sys.perf = pdh.perf;
         sys.gpu = pdh.engines.iter().map(|e| e.1).fold(0.0, f32::max);
         sys.gpu_engines = pdh.engines;
@@ -343,6 +348,11 @@ impl Sampler {
         }
     }
 }
+
+/// Süreç sayacının kaç katı doğru. Okunamayan sistem süreçleri oranı şişirmesin diye üstten sınırlı.
+fn fix((card, seen): (f64, f64)) -> f64 { if seen < 1.0 { 1.0 } else { (card / seen).clamp(1.0, 5.0) } }
+#[cfg(test)]
+mod oran { #[test] fn sayac_duzeltilir() { use super::fix; assert_eq!(fix((0.0, 0.0)), 1.0); assert_eq!(fix((300.0, 100.0)), 3.0); assert_eq!(fix((50.0, 100.0)), 1.0); assert_eq!(fix((9000.0, 100.0)), 5.0); } }
 
 /// Bir ölçüm döngüsü başlatır; her yeni fotoğrafta `ping` çağrılır.
 pub fn spawn(sh: Arc<Shared>, ping: impl Fn() + Send + 'static) {
